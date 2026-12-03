@@ -66,6 +66,38 @@ final class SpotifyNetworkGuardTests: XCTestCase {
         SpotifyNetworkGuardObserver.shared.report("GET https://lrclib.net/api/get?track_name=Title")
     }
 
+    /// #912: a request that came back after the run's last test had no next test to fail and was
+    /// only printed as a warning, so the run stayed green. It's now written as a marked line that
+    /// scripts/fail-on-late-test-requests.sh fails `make test` and CI on, naming the request.
+    func testARequestThatComesBackAfterTheLastTestIsWrittenForTheRunToFail() {
+        let output = StoppedRequests()
+        let observer = SpotifyNetworkGuardObserver(writeOutput: { output.append($0) })
+        observer.report("GET https://api.spotify.com/v1/me/player")
+        XCTAssertTrue(output.all.isEmpty, "a late request waits for the next test while the run goes on")
+
+        observer.testBundleDidFinish(Bundle(for: Self.self))
+        observer.report("PUT https://api.spotify.com/v1/me/player/play")
+
+        let marker = SpotifyNetworkGuardObserver.lateAfterLastTestMarker
+        XCTAssertEqual(
+            output.all,
+            [
+                "\(marker) A test sent a real request to Spotify (sent after the run's last test had ended): "
+                    + "GET https://api.spotify.com/v1/me/player. "
+                    + "Use SpotiglassPlaybackHost.standIn() and a MockBrowsingAPI or QueueHTTPClient (#731).\n",
+                "\(marker) A test sent a real request to Spotify (sent after the run's last test had ended): "
+                    + "PUT https://api.spotify.com/v1/me/player/play. "
+                    + "Use SpotiglassPlaybackHost.standIn() and a MockBrowsingAPI or QueueHTTPClient (#731).\n",
+            ])
+    }
+
+    func testARunWithoutALateRequestWritesNothing() {
+        let output = StoppedRequests()
+        let observer = SpotifyNetworkGuardObserver(writeOutput: { output.append($0) })
+        observer.testBundleDidFinish(Bundle(for: Self.self))
+        XCTAssertTrue(output.all.isEmpty)
+    }
+
     func testOnlyLRCLIBAndSpotifyHostsAreStopped() {
         XCTAssertEqual(SpotifyNetworkGuard.stoppedService(for: URL(string: "https://lrclib.net/api/get")), "LRCLIB")
         XCTAssertEqual(SpotifyNetworkGuard.stoppedService(for: URL(string: "https://api.spotify.com/v1/me")), "Spotify")

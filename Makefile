@@ -197,7 +197,9 @@ test: audit-eq-permission audit-error-handling test-make-targets
 	# and reported nothing about which test it was; with timeouts on, the run
 	# fails fast and names it. The slowest legitimate test takes about a
 	# second, so 120s is a ceiling no honest test can reach.
-	xcodebuild \
+	# The output goes through fail-on-late-test-requests.sh: a request to Spotify
+	# that comes back after the last test can only fail the run there (#912).
+	set -o pipefail; xcodebuild \
 		-project $(PROJECT) \
 		-scheme $(SCHEME) \
 		-destination '$(DESTINATION)' \
@@ -207,7 +209,7 @@ test: audit-eq-permission audit-error-handling test-make-targets
 		-maximum-test-execution-time-allowance 120 \
 		$(CODE_SIGN_FLAGS) \
 		$(XCODE_EXTRA) \
-		test
+		test 2>&1 | ./scripts/fail-on-late-test-requests.sh
 
 # Times the long-list tests (#655) in an optimized build, where they mean what someone using
 # the app sees, and fails on any frame or click over 50 ms. `make test` runs the same tests in

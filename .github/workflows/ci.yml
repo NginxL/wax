@@ -207,6 +207,10 @@ jobs:
           # which reports nothing about which test hung. With timeouts enabled
           # the run fails fast and names the test. The slowest test in the suite
           # takes about a second, so 120s is far above any legitimate case.
+          #
+          # A request to Spotify that comes back after the last test can't
+          # fail the run inside XCTest; the guard writes it to the output and
+          # fail-on-late-test-requests.sh fails the step on it (#912).
           xcodebuild \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
@@ -218,7 +222,7 @@ jobs:
             -enableCodeCoverage YES \
             -resultBundlePath "$GITHUB_WORKSPACE/build/ci-cov.xcresult" \
             CODE_SIGNING_ALLOWED=NO \
-            test
+            test 2>&1 | ./scripts/fail-on-late-test-requests.sh
 
       - name: Build audio driver
         # The HAL driver is built with clang rather than Xcode, so nothing in

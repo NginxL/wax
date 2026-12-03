@@ -73,16 +73,28 @@ final class SpotifyNetworkGuardURLProtocol: URLProtocol {
 
 /// Fails the running test for each request the guard stopped. A request sent while no test runs
 /// (it was still in flight when its test ended) fails the next test, naming that it came late.
-/// One after the run's last test has no next test, and nothing can fail the run by then:
+/// One after the run's last test has no next test, and XCTest can't fail the run by then:
 /// xcodebuild's result counts only test cases. An exit after the last test is taken as a
 /// crash and the run is relaunched; an issue recorded on the still-running suite marks that
-/// suite failed but the result stays "Passed". So that one is only logged.
+/// suite failed but the result stays "Passed". So that one is written to the test output as a
+/// line starting with ``lateAfterLastTestMarker``, and `make test` and CI fail the run on it
+/// (scripts/fail-on-late-test-requests.sh, #912).
 final class SpotifyNetworkGuardObserver: NSObject, XCTestObservation {
     static let shared = SpotifyNetworkGuardObserver()
+
+    /// Must match the marker in scripts/fail-on-late-test-requests.sh.
+    static let lateAfterLastTestMarker = "error: Late test request after the last test:"
 
     private let lock = NSLock()
     private var running: XCTestCase?
     private var late: [String] = []
+    private var bundleFinished = false
+    private let writeOutput: (String) -> Void
+
+    init(writeOutput: @escaping (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }) {
+        self.writeOutput = writeOutput
+        super.init()
+    }
 
     private var capture: ((String) -> Void)?
 
@@ -92,12 +104,18 @@ final class SpotifyNetworkGuardObserver: NSObject, XCTestObservation {
     }
 
     func report(_ request: String) {
-        let (testCase, handler) = lock.withLock { () -> (XCTestCase?, ((String) -> Void)?) in
-            if capture == nil, running == nil { late.append(request) }
-            return (running, capture)
+        let (testCase, handler, afterLastTest) = lock.withLock {
+            () -> (XCTestCase?, ((String) -> Void)?, Bool) in
+            let afterLastTest = capture == nil && running == nil && bundleFinished
+            if capture == nil, running == nil, !bundleFinished { late.append(request) }
+            return (running, capture, afterLastTest)
         }
         if let handler {
             handler(request)
+            return
+        }
+        if afterLastTest {
+            writeAfterLastTest([request])
             return
         }
         testCase?.record(Self.issue(for: request, late: false))
@@ -114,14 +132,20 @@ final class SpotifyNetworkGuardObserver: NSObject, XCTestObservation {
         }
     }
 
+    /// Also covers a request that arrives after this, while the process is still shutting down.
     func testBundleDidFinish(_ testBundle: Bundle) {
         let pending = lock.withLock { () -> [String] in
+            bundleFinished = true
             defer { late.removeAll() }
             return late
         }
-        for request in pending {
-            FileHandle.standardError.write(
-                Data("warning: \(Self.issue(for: request, late: true).compactDescription)\n".utf8))
+        writeAfterLastTest(pending)
+    }
+
+    private func writeAfterLastTest(_ requests: [String]) {
+        for request in requests {
+            let issue = Self.issue(for: request, late: true, afterLastTest: true)
+            writeOutput("\(Self.lateAfterLastTestMarker) \(issue.compactDescription)\n")
         }
     }
 
@@ -131,8 +155,11 @@ final class SpotifyNetworkGuardObserver: NSObject, XCTestObservation {
         }
     }
 
-    private static func issue(for request: String, late: Bool) -> XCTIssue {
-        let when = late ? " (sent after an earlier test had ended)" : ""
+    private static func issue(for request: String, late: Bool, afterLastTest: Bool = false) -> XCTIssue {
+        let when =
+            afterLastTest
+            ? " (sent after the run's last test had ended)"
+            : late ? " (sent after an earlier test had ended)" : ""
         let url = request.split(separator: " ").last.flatMap { URL(string: String($0)) }
         let service = SpotifyNetworkGuard.stoppedService(for: url) ?? "Spotify"
         let instead =
