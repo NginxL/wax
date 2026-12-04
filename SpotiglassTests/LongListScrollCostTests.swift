@@ -96,7 +96,7 @@ final class LongListScrollCostTests: XCTestCase {
         // A slow scroll through 300 songs in the middle: all 2,000 at this pace is about 18,000
         // frames, longer than a Debug build on CI may take for one test.
         let slowStart = rowHeight * 800
-        scrollTo(host, y: slowStart)
+        await scrollTo(host, y: slowStart)
         let slow = scrollToBottom(host, flick: false, stoppingAt: slowStart + rowHeight * 300)
 
         // The covers were real pictures that loaded, not placeholders for ones that failed.
@@ -325,7 +325,7 @@ final class LongListScrollCostTests: XCTestCase {
                 browser.selectedDetailTrackIDs = [picked, Self.songID(start)]
             }
             await AppKitTestSupport.settle()
-            scrollTo(
+            await scrollTo(
                 host,
                 y: host.scrollView.contentView.bounds.origin.y + table.rect(ofRow: start + 29).minY
                     - table.rect(ofRow: start + 1).minY)
@@ -374,7 +374,7 @@ final class LongListScrollCostTests: XCTestCase {
                 browser.selectedDetailTrackIDs, [Self.songID(bottom + 2)],
                 "a held down went back to the table's arrow keys")
             let back = host.scrollView.contentView.bounds.origin.y
-            scrollTo(host, y: back - (table.rect(ofRow: start + 29).minY - table.rect(ofRow: start + 1).minY))
+            await scrollTo(host, y: back - (table.rect(ofRow: start + 29).minY - table.rect(ofRow: start + 1).minY))
         }
         measure("click one") { click(host, row: middle) }
         XCTAssertEqual(browser.selectedDetailTrackIDs, [Self.songID(middle)])
@@ -1141,10 +1141,10 @@ final class LongListScrollCostTests: XCTestCase {
         max(0, (host.scrollView.documentView?.frame.height ?? 0) - host.scrollView.contentView.bounds.height)
     }
 
-    private func scrollTo(_ host: Host, y: CGFloat) {
+    private func scrollTo(_ host: Host, y: CGFloat) async {
         host.scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
         host.scrollView.reflectScrolledClipView(host.scrollView.contentView)
-        AppKitTestSupport.settle()
+        await AppKitTestSupport.settle()
     }
 
     /// One frame of a scroll as the trackpad makes it: the content moves by `delta`, then the
