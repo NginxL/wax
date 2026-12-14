@@ -11,7 +11,6 @@ struct PinnedRowView: View {
     let onUnpin: () -> Void
 
     @State private var isHovering: Bool = false
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.spotiglassLocale) private var spotiglassLocale
     private let artworkSize = SpotiglassDesign.Layout.sidebarRowArtworkSize
 
@@ -77,31 +76,28 @@ struct PinnedRowView: View {
     private var artwork: some View {
         switch item.kind {
         case .likedSongs:
-            SidebarSymbolTile(systemImage: LikedSongsArtwork.systemImage, color: LikedSongsArtwork.tileColor)
+            SidebarSymbolTile(systemImage: LikedSongsArtwork.systemImage)
         case .artist:
             ZStack {
-                Circle().fill(.secondary.opacity(0.16))
+                Rectangle().fill(.secondary.opacity(0.16))
                 if let url = item.artworkURL {
-                    CachedCircularArtwork(url: url, diameter: artworkSize, artworkKey: item.id)
+                    CachedArtistArtwork(url: url, diameter: artworkSize, artworkKey: item.id)
                 } else {
                     Image(systemName: "person.wave.2")
                         .font(SpotiglassDesign.Typography.pinArtistFallback)
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: artworkSize, height: artworkSize)
-            .clipShape(Circle())
-            .overlay {
-                Circle().strokeBorder(SpotiglassDesign.artworkBorderColor(colorScheme: colorScheme), lineWidth: 1)
-            }
+            .sidebarTileShape()
         case .playlist, .album, .track:
             ArtworkView(
-                url: item.artworkURL, size: artworkSize, artworkKey: item.id, cornerRadius: SpotiglassDesign.cornerXS)
+                url: item.artworkURL, size: artworkSize, artworkKey: item.id,
+                cornerRadius: SidebarTileShape.cornerRadius)
         }
     }
 }
 
-private struct CachedCircularArtwork: View {
+private struct CachedArtistArtwork: View {
     let url: URL
     let diameter: CGFloat
     /// The pin's ID, so an Apple Music library cover saved last session still resolves.
@@ -218,7 +214,7 @@ struct PinnedItemDragPill: View {
                         .resizable()
                         .scaledToFill()
                 } else if let url = item.artworkURL, !AppleMusicArtworkRegistry.needsMusicKit(url) {
-                    CachedCircularArtwork(url: url, diameter: artworkSize, artworkKey: item.id)
+                    CachedArtistArtwork(url: url, diameter: artworkSize, artworkKey: item.id)
                 } else {
                     // A library cover not drawn on screen can't be drawn into the drag image at
                     // all: MusicKit's view needs a window.

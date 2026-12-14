@@ -333,9 +333,6 @@ enum SpotiglassDesign {
     /// Artwork size for the playlist, Liked Songs and artist detail headers.
     /// One value so equivalent headers cannot drift apart (#145).
     static let detailHeaderArtworkSize: CGFloat = 120
-    /// Small artwork in dense rows (the sidebar). `cornerS` on a 32 pt tile rounds it into an
-    /// app icon; covers that small read as covers with a quarter of that.
-    static let cornerXS: CGFloat = 4
     static let cornerS: CGFloat = 8
     static let cornerM: CGFloat = 14
     static let cornerL: CGFloat = 22

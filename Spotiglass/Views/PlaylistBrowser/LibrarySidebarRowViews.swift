@@ -79,21 +79,59 @@ struct SidebarRowStatus: View {
     }
 }
 
-/// The tile of a sidebar row that has a symbol instead of a cover (Search, Home, Liked Songs).
+/// The shape every tile in the sidebar's leading column is cut to: covers, pins and the symbol
+/// tiles alike (#1047).
 ///
-/// Search and Home drew a 24 pt app-icon squircle in the middle of the 32 pt cover column, and
-/// Liked Songs a 32 pt cover-cornered tile whose heart was outlined until the row was selected,
-/// so the three never lined up with each other or with the covers (#1047). Now they are one
-/// tile: the cover's size and corners, the same glyph size and weight, filled, and the same
-/// whether the row is selected or not (the row's highlight shows the selection).
+/// The symbol tiles used to be glossy icons with a light rim and a drop shadow, the covers flat
+/// squares with 4 pt corners and a hairline, so at the same frame the symbol tiles looked bigger
+/// and rounder than the covers under them. Now every tile is one squircle: the cover column's
+/// size, an app icon's continuous corners, the covers' hairline and no shadow, so nothing draws
+/// outside it.
+struct SidebarTileShape: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    static var size: CGFloat { SpotiglassDesign.Layout.sidebarRowArtworkSize }
+    static var cornerRadius: CGFloat { size * WaxLook.tileCornerShare }
+    static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(width: Self.size, height: Self.size)
+            .clipShape(Self.shape)
+            .overlay {
+                Self.shape.strokeBorder(SpotiglassDesign.artworkBorderColor(colorScheme: colorScheme), lineWidth: 1)
+            }
+    }
+}
+
+extension View {
+    /// Cuts the view to the sidebar's one tile shape (see `SidebarTileShape`).
+    func sidebarTileShape() -> some View {
+        modifier(SidebarTileShape())
+    }
+}
+
+/// The tile of a sidebar row that has a symbol instead of a cover (Search, Home, Liked Songs):
+/// one blue, one glyph size and weight, filled, the same whether the row is selected or not (the
+/// row's highlight shows the selection), in the shape of every other tile (#1047).
 struct SidebarSymbolTile: View {
     let systemImage: String
-    let color: WaxLook.TileColor
+
+    /// Search was grey and Liked Songs followed the accent color while Home was blue, so the three
+    /// read as three styles (#1047).
+    static let color: WaxLook.TileColor = .blue
 
     var body: some View {
-        WaxIconTile(
-            systemImage: systemImage, color: color, size: SpotiglassDesign.Layout.sidebarRowArtworkSize,
-            cornerRadius: SpotiglassDesign.cornerXS)
+        let colors = Self.color.gradient
+        LinearGradient(colors: [colors.top, colors.bottom], startPoint: .top, endPoint: .bottom)
+            .overlay {
+                Image(systemName: systemImage)
+                    .font(.system(size: SidebarTileShape.size * WaxLook.tileGlyphShare, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .symbolRenderingMode(.monochrome)
+            }
+            .sidebarTileShape()
+            .accessibilityHidden(true)
     }
 }
 
@@ -102,24 +140,21 @@ struct SidebarSymbolTile: View {
 struct SidebarDestinationRow<Accessory: View>: View {
     let titleKey: String
     let systemImage: String
-    let tileColor: WaxLook.TileColor
     @ViewBuilder let accessory: () -> Accessory
 
     init(
         titleKey: String,
         systemImage: String,
-        tileColor: WaxLook.TileColor,
         @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() }
     ) {
         self.titleKey = titleKey
         self.systemImage = systemImage
-        self.tileColor = tileColor
         self.accessory = accessory
     }
 
     var body: some View {
         SidebarRow {
-            SidebarSymbolTile(systemImage: systemImage, color: tileColor)
+            SidebarSymbolTile(systemImage: systemImage)
         } title: {
             L10nText(titleKey)
         } accessory: {
@@ -135,7 +170,7 @@ struct SearchSidebarRow: View {
     var keymapStore: CommandPaletteKeymapStore?
 
     var body: some View {
-        SidebarDestinationRow(titleKey: "browser.search", systemImage: "magnifyingglass", tileColor: .gray) {
+        SidebarDestinationRow(titleKey: "browser.search", systemImage: "magnifyingglass") {
             if let keymapStore {
                 SidebarShortcutCap(keymapStore: keymapStore, commandID: CommandPaletteCommandID.openPalette)
             }
@@ -158,7 +193,7 @@ private struct SidebarShortcutCap: View {
 
 struct LibraryHomeSidebarRow: View {
     var body: some View {
-        SidebarDestinationRow(titleKey: "browser.home", systemImage: "house.fill", tileColor: .blue)
+        SidebarDestinationRow(titleKey: "browser.home", systemImage: "house.fill")
     }
 }
 
