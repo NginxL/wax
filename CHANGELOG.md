@@ -2,6 +2,12 @@
 
 Wax was called Spotiglass until November 2026. Entries from before the rename use the old name.
 
+## [0.8.256] - 2026-12-15
+
+### Fixed
+
+- When Apple Music failed to play songs one after another, Wax kept jumping down the playlist on its own, skipping five songs in about three seconds in one 27-song playlist. Nothing on screen said a song couldn't be played. Wax stops at the first song that won't play, keeps that song in the player bar with a "Couldn't play" message, and leaves the rest of the playlist in Up Next. ([#1187](https://github.com/isaaclins/wax/issues/1187), [#1192](https://github.com/isaaclins/wax/pull/1192))
+
 ## [0.8.255] - 2026-12-11
 
 ### Fixed
