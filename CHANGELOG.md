@@ -2,6 +2,12 @@
 
 Wax was called Spotiglass until November 2026. Entries from before the rename use the old name.
 
+## [0.8.259] - 2026-12-15
+
+### Fixed
+
+- With only Apple Music added, Wax still asked Spotify for the player and device list every time it came to the front. Each request failed with a missing permission error, and Spotify's player was left showing 'Playback command failed, reconnect' even though Spotify was never set up. Wax skips Spotify completely unless Spotify is added and signed in, so there are no errors and no false reconnect message. ([#1189](https://github.com/isaaclins/wax/issues/1189), [#1197](https://github.com/isaaclins/wax/pull/1197))
+
 ## [0.8.258] - 2026-12-15
 
 ### Fixed
