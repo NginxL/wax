@@ -561,6 +561,38 @@ final class FullLogTests: XCTestCase {
     // the main thread waits on a semaphore, and a hang of any length costs no real time. A real
     // sleep long enough to catch made Xcode take a busy test run's runner for hung.
 
+    /// Sparkle opens its alert inside a main-queue block. Give only the
+    /// modal loop a turn between pings, without returning to the main queue.
+    func testResponsiveModalLoopAnswersWhileTheMainQueueIsOccupied() throws {
+        let clock = HangClock()
+        let lines = HangLines()
+        let watch = HangWatch(threshold: 0.25, stillBlockedAfter: 0.4, clock: clock.read, write: lines.append)
+        let mode = RunLoop.Mode.modalPanel
+        let port = Port()
+        RunLoop.main.add(port, forMode: mode)
+        defer { port.invalidate() }
+        watch.start()
+        defer { watch.stop() }
+
+        for _ in 0..<7 {
+            Self.blockMainThread {
+                watch.look()
+                clock.advance(0.1)
+            }
+            CFRunLoopRunInMode(CFRunLoopMode(mode.rawValue as CFString), 0, false)
+        }
+        Self.blockMainThread { watch.look() }
+        XCTAssertTrue(lines.all.isEmpty, "\(lines.all)")
+
+        // Stop servicing the same loop. A genuine hang must still be caught.
+        Self.blockMainThread {
+            clock.advance(0.7)
+            watch.look()
+        }
+        let line = try XCTUnwrap(Self.firstLine(in: lines))
+        XCTAssertTrue(line.hasPrefix("MAIN THREAD BLOCKED for 700.0 ms"), line)
+    }
+
     /// The main thread is blocked for 700 ms: the watch writes one line that says so and shows
     /// where the main thread was stuck.
     func testABlockedMainThreadGetsALineWithItsStack() throws {

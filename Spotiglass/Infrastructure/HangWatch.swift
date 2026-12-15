@@ -4,7 +4,7 @@ import Foundation
 
 /// Says in the log when the main thread is blocked (#734): a line with how long, what it was
 /// doing (a sample of its stack taken while it was stuck), the calls running and the interaction
-/// before it. A timer on a background queue sends the main queue a block every ``interval`` and
+/// before it. A timer on a background queue sends the main run loop a block every ``interval`` and
 /// notes when it runs; when one is still waiting after ``threshold``, the timer pauses the main
 /// thread for the few microseconds a stack sample takes and reads its frames, and samples again
 /// every second it stays stuck. The timer never waits: it only looks at the clock.
@@ -19,7 +19,7 @@ final class HangWatch: @unchecked Sendable {
 
     /// A main thread blocked longer than this gets a line.
     static let threshold: TimeInterval = 0.25
-    /// How often the timer looks, and the main queue is sent a block when none is waiting.
+    /// How often the timer looks, and the main run loop is sent a block when none is waiting.
     static let interval: TimeInterval = 0.1
     /// How often it looks while the app isn't active.
     static let backgroundInterval: TimeInterval = 1
@@ -40,7 +40,7 @@ final class HangWatch: @unchecked Sendable {
     private var mainThread: thread_act_t = 0
 
     // Only touched on `queue`.
-    /// When the block now waiting for the main queue was sent.
+    /// When the block now waiting for the main run loop was sent.
     private var sentAt: TimeInterval?
     private var hang: Hang?
     private var inBackground = false
@@ -141,11 +141,17 @@ final class HangWatch: @unchecked Sendable {
         let now = now
         guard let sentAt else {
             sentAt = now
-            DispatchQueue.main.async { [weak self] in
+            // An alert opened on the main queue holds the queue until dismissal.
+            // Its nested run loop still handles input, so let it answer the same
+            // ping. A real stall inside the alert still delays the answer (#1190).
+            let main = CFRunLoopGetMain()
+            let modes = [RunLoop.Mode.common.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
+            CFRunLoopPerformBlock(main, modes) { [weak self] in
                 guard let self else { return }
                 let ranAt = self.now
                 self.queue.async { self.answered(at: ranAt) }
             }
+            CFRunLoopWakeUp(main)
             return
         }
         let waited = now - sentAt
