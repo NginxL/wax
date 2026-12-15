@@ -47,6 +47,30 @@ final class SpotiglassL10nTests: XCTestCase {
             "each language still gets its own strings")
     }
 
+    /// The first menu lookup used to open the language folders of hundreds of
+    /// frameworks before the first window appeared (#1188). Check the actual
+    /// search result and every key, including runtime keys and plural entries.
+    func testLaunchLookupUsesOnlyTheAppCatalogInEveryLanguage() throws {
+        let catalog = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Spotiglass/Localizable.xcstrings")
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: catalog)) as? [String: Any]
+        let strings = try XCTUnwrap(json?["strings"] as? [String: Any])
+        XCTAssertFalse(strings.isEmpty)
+        let app = Bundle(for: SpotiglassSettingsStore.self)
+        for language in AppLanguage.allCases {
+            let locale = Locale(identifier: language.rawValue)
+            let url = try XCTUnwrap(app.url(forResource: language.rawValue, withExtension: "lproj"))
+            let expected = try XCTUnwrap(Bundle(url: url))
+            XCTAssertEqual(SpotiglassL10n.localizationBundles(for: locale).map(\.bundleURL), [expected.bundleURL])
+            for key in strings.keys {
+                let value = expected.localizedString(forKey: key, value: "__missing__", table: nil)
+                XCTAssertNotEqual(value, "__missing__", "\(language.rawValue): \(key)")
+                XCTAssertEqual(SpotiglassL10n.string(key, locale: locale), value, "\(language.rawValue): \(key)")
+            }
+        }
+    }
+
     func testStringAndFormatResolveKeys() {
         SpotiglassL10n.settingsStore = nil
         let home = SpotiglassL10n.string("browser.home")
