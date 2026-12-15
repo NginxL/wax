@@ -54,6 +54,12 @@ def judge(report, baseline, mode):
     fmt = lambda v: "     -" if v is None else ("never " if math.isinf(v) else f"{v:6.1f}")
     failed, fixed = [], []
     for m in report["measurements"]:
+        # The app had no key window for its tries: the inputs went to another app, which says
+        # nothing about how fast this one is (#1195).
+        if m.get("setupProblem"):
+            failed.append(f"{m['id']} (setup failed: {m['setupProblem']})")
+            lines.append(f"{'SETUP':<5} {m['id']:<22} setup failed: {m['setupProblem']}  {m['title']}")
+            continue
         mid = median(m["milliseconds"])
         chk = checked(m["milliseconds"], m["timedOut"])
         # The work of a follow-up frame is held to one display refresh (#752).
@@ -95,6 +101,8 @@ def judge(report, baseline, mode):
                 fixed.append(f"{m['id']} (#{issue})")
         problems = sorted(set(m.get("problems", [])))
         never = f"  ({m['timedOut']} never showed: {'; '.join(problems)})" if m["timedOut"] else ""
+        if m.get("triesRedone"):
+            never += f"  ({m['triesRedone']} tries redone: the app had lost its key window)"
         lines.append(
             f"{verdict:<5} {m['id']:<22} median {fmt(mid)} ms  checked {fmt(chk)} ms  {m['title']}"
             + (f"  [{note}]" if note else "")
@@ -105,9 +113,16 @@ def judge(report, baseline, mode):
         hint = "update scripts/latency-baseline.json" if mode == "ci" else (
             f"now under {FIXED_BELOW:.0f} ms (or 80 % of their own budget), remove from scripts/latency-baseline.json")
         lines += ["", f"{hint}: {', '.join(fixed)}"]
-    if failed:
+    setup = [f for f in failed if "(setup failed:" in f]
+    slow = [f for f in failed if f not in setup]
+    if setup:
+        lines += ["", f"{len(setup)} check(s) couldn't run because the app had no key window: "
+                  "another app on the same desktop took the keyboard, which says nothing about speed"]
+    if slow:
         what = "got slower than before on this runner" if mode == "ci" else f"over {BUDGET:.0f} ms or their own budget"
-        lines += ["", f"{len(failed)} interaction(s) {what}: {', '.join(failed)}"]
+        lines += ["", f"{len(slow)} interaction(s) {what}: {', '.join(slow)}"]
+    elif setup:
+        lines += ["", "no interaction measured was slow"]
     elif mode == "ci":
         lines += ["", "nothing got slower on this runner; the 50 ms check is scripts/latency-test.sh on a Mac"]
     else:

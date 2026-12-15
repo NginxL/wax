@@ -80,6 +80,12 @@ enum InteractionLatency {
         /// What this one is held to, when not ``InteractionLatency/budgetMilliseconds``: the work
         /// of a follow-up frame gets one display refresh (#752).
         var budgetMilliseconds: Double?
+        /// Set when the probe couldn't get its tries done because the app had no key window
+        /// (another app on the same desktop took the keyboard and kept it): a setup failure, not a
+        /// slow interaction (#1195).
+        var setupProblem: String?
+        /// Tries done again because the app had lost its key window, for the report.
+        var triesRedone = 0
 
         var median: Double? {
             let sorted = milliseconds.sorted()
@@ -99,7 +105,7 @@ enum InteractionLatency {
         }
 
         var isWithinBudget: Bool {
-            guard let gated else { return false }
+            guard setupProblem == nil, let gated else { return false }
             return gated <= budgetMilliseconds ?? InteractionLatency.budgetMilliseconds
         }
     }
@@ -129,15 +135,18 @@ enum InteractionLatency {
             ]
             if let setupFailure { lines.append("setup failed: \(setupFailure)") }
             for m in measurements {
-                let verdict = m.isWithinBudget ? "ok  " : "SLOW"
+                let verdict = m.setupProblem != nil ? "SETUP" : m.isWithinBudget ? "ok  " : "SLOW"
                 let tries = m.milliseconds.map { Self.format($0) }.joined(separator: " ")
                 let timeouts =
                     m.timedOut > 0
                     ? "  (\(m.timedOut) never showed: \(Set(m.problems).sorted().joined(separator: "; ")))" : ""
+                let setup = m.setupProblem.map { "  (setup failed: \($0))" } ?? ""
+                let redone =
+                    m.triesRedone > 0 ? "  (\(m.triesRedone) tries redone: the app had lost its key window)" : ""
                 lines.append(
                     "\(verdict) \(m.id.padding(toLength: 24, withPad: " ", startingAt: 0)) "
                         + "median \(m.median.map(Self.format) ?? "-") ms, checked \(m.gated.map { $0.isFinite ? Self.format($0) : "never" } ?? "-") ms"
-                        + "  [\(tries)]\(timeouts)  \(m.title)"
+                        + "  [\(tries)]\(timeouts)\(setup)\(redone)  \(m.title)"
                 )
             }
             return lines

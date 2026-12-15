@@ -112,6 +112,33 @@ class MacGateTests(unittest.TestCase):
         self.assertIn("setup failed: the library never loaded", lines)
 
 
+
+class KeyWindowTests(unittest.TestCase):
+    """The full run on #1185 (a PR that only changed sidebar tile shapes): the scrubber and three
+    Settings clicks never showed in 8 of 8 tries, each with "key window none", because a test run's
+    window on the same Mac had taken the keyboard. That is a setup failure, not a slow app (#1195)."""
+
+    LOST = ("the app had no key window in 8 tries: another app kept the keyboard (key window none, "
+            "window 1320×860, page library, app active false, focus none)")
+
+    def test_tries_without_a_key_window_fail_as_setup_not_as_slow(self):
+        for mode in ("mac", "ci"):
+            scrub = dict(m("player.scrub", []), setupProblem=self.LOST)
+            lines, failed, _ = latency_gate.judge(report(m("queue.toggle", [30] * 8), scrub), BASELINE, mode)
+            self.assertEqual(failed, [f"player.scrub (setup failed: {self.LOST})"], mode)
+            row = next(line for line in lines if "player.scrub" in line and not line.startswith("1 "))
+            self.assertTrue(row.startswith("SETUP player.scrub"), row)
+            self.assertNotIn("SLOW", "\n".join(lines))
+            self.assertNotIn("never showed", "\n".join(lines))
+            self.assertIn("another app on the same desktop took the keyboard", "\n".join(lines))
+
+    def test_redone_tries_are_judged_on_the_tries_that_had_the_keyboard(self):
+        toggle = dict(CI_TOGGLE, triesRedone=3)
+        lines, failed, _ = latency_gate.judge(report(toggle), BASELINE, "ci")
+        self.assertEqual(failed, [])
+        self.assertIn("3 tries redone: the app had lost its key window", "\n".join(lines))
+
+
 class LongListTests(unittest.TestCase):
     """CI holds the long-list interactions of LongListScrollCostTests through the probe's `list.*`
     steps (#749), checked here against the real baseline file. The slow times are #683's "before"

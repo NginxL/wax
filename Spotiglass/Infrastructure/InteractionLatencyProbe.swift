@@ -1418,11 +1418,30 @@ final class InteractionLatencyProbe {
         var problems: [String] = []
         var frameTimes: [Double] = []
         var frameProblems: [String] = []
-        for _ in 0..<(step.once ? 1 : Self.tries) {
+        let wanted = step.once ? 1 : Self.tries
+        var redone = 0
+        var setupProblem: String?
+        // A try the app had no key window for proves nothing about the app: the input went to
+        // another app's window. It is done again, up to as many times as there are tries (#1195).
+        while times.count + problems.count < wanted {
+            guard redone < max(wanted, 3) else {
+                setupProblem =
+                    "the app had no key window in \(redone) tries: another app kept the keyboard "
+                    + "(\(stateDescription))"
+                break
+            }
             try? await Task.sleep(for: .seconds(Self.settleSeconds))  // try?: only cancelled when the app quits
             await resetBetweenSteps(keepPalette: step.id == "palette.type" || step.id == "palette.close")
+            guard NSApp.keyWindow != nil else {
+                redone += 1
+                continue
+            }
             guard await step.prepare(self) else {
-                problems.append("couldn't get ready (\(stateDescription))")
+                if NSApp.keyWindow == nil {
+                    redone += 1
+                } else {
+                    problems.append("couldn't get ready (\(stateDescription))")
+                }
                 continue
             }
             try? await Task.sleep(for: .seconds(Self.settleSeconds))  // try?: only cancelled when the app quits
@@ -1451,6 +1470,8 @@ final class InteractionLatencyProbe {
                         frameProblems.append("not settled after its animation (\(stateDescription))")
                     }
                 }
+            } else if NSApp.keyWindow == nil {
+                redone += 1
             } else {
                 problems.append("not shown after \(Int(Self.timeoutSeconds)) s (\(stateDescription))")
             }
@@ -1468,7 +1489,9 @@ final class InteractionLatencyProbe {
                 + (selectedByTheTable ? " (the table made the selection: plain clicks don't select here)" : ""),
             milliseconds: times,
             timedOut: problems.count,
-            problems: problems
+            problems: problems,
+            setupProblem: setupProblem,
+            triesRedone: redone
         )
         guard step.followUp != nil else { return [first] }
         return [
@@ -1503,9 +1526,10 @@ final class InteractionLatencyProbe {
     private func resetBetweenSteps(keepPalette: Bool) async {
         for other in NSApp.windows where Self.isSettingsWindow(other) && other.isVisible { other.close() }
         // Another app (a test run's window on a shared Mac) can take the keyboard between tries;
-        // keys would go nowhere then.
+        // keys would go nowhere then. macOS turns a polite activate() down while another app is in
+        // front, and every try then ran with no key window (#1195).
         if !NSApp.isActive || NSApp.keyWindow == nil {
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             window?.makeKeyAndOrderFront(nil)
             await waitUntil(timeout: 1) { _ in NSApp.isActive && NSApp.keyWindow != nil }
         }
