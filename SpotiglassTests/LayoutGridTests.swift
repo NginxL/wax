@@ -592,10 +592,11 @@ final class SidebarRowLayoutTests: XCTestCase {
         )
     }
 
-    /// Where a row draws its tile: the box around the opaque pixels in the row's leading column.
-    private func tileBox(of view: some View) throws -> CGRect {
+    /// Every pixel a row draws in its tile column, faint ones included: anything that reaches
+    /// past the tile's outline (a shadow, a glow) or a different corner changes this set.
+    private func tileMask(of view: some View) throws -> Set<Int> {
         let renderer = ImageRenderer(content: view.frame(width: 280))
-        renderer.scale = 1
+        renderer.scale = 2
         let image = try XCTUnwrap(renderer.cgImage)
         let width = image.width
         let height = image.height
@@ -607,42 +608,52 @@ final class SidebarRowLayoutTests: XCTestCase {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         // The tile column ends before the title starts.
-        let column = Int(SpotiglassDesign.Layout.sidebarRowArtworkSize + SpotiglassDesign.spacingXS / 2)
-        var minX = Int.max
-        var minY = Int.max
-        var maxX = -1
-        var maxY = -1
+        let column = Int(2 * (SpotiglassDesign.Layout.sidebarRowArtworkSize + SpotiglassDesign.spacingXS / 2))
+        var mask = Set<Int>()
         for y in 0..<height {
-            for x in 0..<min(column, width) where pixels[(y * width + x) * 4 + 3] > 127 {
-                minX = min(minX, x)
-                maxX = max(maxX, x)
-                minY = min(minY, y)
-                maxY = max(maxY, y)
+            for x in 0..<min(column, width) where pixels[(y * width + x) * 4 + 3] > 0 {
+                mask.insert(y * 1000 + x)
             }
         }
-        XCTAssertGreaterThanOrEqual(maxX, 0, "nothing drawn in the tile column")
-        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+        XCTAssertFalse(mask.isEmpty, "nothing drawn in the tile column")
+        return mask
     }
 
-    /// Search and Home drew a 24 pt squircle in the middle of the 32 pt cover column, so their
-    /// tiles sat 4 pt in from Liked Songs and the covers under them (#1047).
-    func testEverySymbolTileFillsTheCoverColumn() throws {
+    /// Search and Home first drew a 24 pt squircle in the middle of the 32 pt column (#1047). Then
+    /// all three symbol tiles filled the column but kept a drop shadow and a light rim, and the
+    /// covers had 4 pt corners, so in the app the symbol tiles still looked bigger and rounder than
+    /// the covers. Every tile now draws exactly the pixels of the one sidebar squircle.
+    func testEverySidebarTileDrawsTheSameSquircle() throws {
         let likedSongs = PlaylistRowViewModel(
             likedSongsOwnerDisplay: "Me", totalTrackCount: 120, artworkURL: nil)
-        let size = SpotiglassDesign.Layout.sidebarRowArtworkSize
-        let column = CGRect(
-            x: 0, y: (SpotiglassDesign.Layout.sidebarRowHeight - size) / 2, width: size, height: size)
-        let rows: [(String, CGRect)] = [
-            ("Search", try tileBox(of: SearchSidebarRow())),
-            ("Home", try tileBox(of: LibraryHomeSidebarRow())),
-            ("Liked Songs", try tileBox(of: PlaylistListRow(playlist: likedSongs))),
+        let playlist = PinnedItem.playlist(
+            MusicPlaylistSummary(
+                id: "p.2", name: "Deep Focus", ownerID: "me", ownerName: "Me",
+                imageURL: nil, trackCount: 13, snapshotID: "s3"
+            ))
+        let artist = PinnedItem.artist(MusicArtist(id: "a1", name: "M83", imageURL: nil, uri: "spotify:artist:a1"))
+        let squircle = try tileMask(
+            of: HStack {
+                SidebarTileShape.shape.fill(.black)
+                    .frame(width: SidebarTileShape.size, height: SidebarTileShape.size)
+                Spacer(minLength: 0)
+            }
+            .frame(height: SpotiglassDesign.Layout.sidebarRowHeight))
+        let rows: [(String, Set<Int>)] = [
+            ("Search", try tileMask(of: SearchSidebarRow())),
+            ("Home", try tileMask(of: LibraryHomeSidebarRow())),
+            ("Liked Songs", try tileMask(of: PlaylistListRow(playlist: likedSongs))),
+            ("playlist cover", try tileMask(of: PlaylistListRow(playlist: self.playlist))),
             (
                 "pinned Liked Songs",
-                try tileBox(of: PinnedRowView(item: .likedSongs(ownerDisplay: "Me", artworkURL: nil), onUnpin: {}))
+                try tileMask(of: PinnedRowView(item: .likedSongs(ownerDisplay: "Me", artworkURL: nil), onUnpin: {}))
             ),
+            ("pinned playlist", try tileMask(of: PinnedRowView(item: playlist, onUnpin: {}))),
+            ("pinned artist", try tileMask(of: PinnedRowView(item: artist, onUnpin: {}))),
         ]
-        for (name, box) in rows {
-            XCTAssertEqual(box, column, "\(name) tile")
+        for (name, mask) in rows {
+            XCTAssertEqual(mask.subtracting(squircle).count, 0, "\(name) draws outside the squircle")
+            XCTAssertEqual(squircle.subtracting(mask).count, 0, "\(name) leaves part of the squircle empty")
         }
     }
 }

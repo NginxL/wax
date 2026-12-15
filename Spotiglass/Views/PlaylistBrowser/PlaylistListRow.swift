@@ -24,11 +24,12 @@ struct PlaylistListRow: View {
         #endif
         SidebarRow(subtitle: playlist.ownerTracksLine(currentUserID: currentUserID, locale: spotiglassLocale)) {
             if isLikedSongsRow {
-                SidebarSymbolTile(systemImage: LikedSongsArtwork.systemImage, color: LikedSongsArtwork.tileColor)
+                SidebarSymbolTile(systemImage: LikedSongsArtwork.systemImage)
             } else {
                 // The cover the Music app shows, Apple's generated ones included; the placeholder
                 // only when there is no artwork at all (#477).
-                ArtworkView(url: playlist.artworkURL, size: artworkSize, cornerRadius: SpotiglassDesign.cornerXS)
+                ArtworkView(
+                    url: playlist.artworkURL, size: artworkSize, cornerRadius: SidebarTileShape.cornerRadius)
             }
         } title: {
             if let titleOverride {

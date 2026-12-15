@@ -69,7 +69,7 @@ final class PinnedRowViewTests: XCTestCase {
         ViewTestHost.host(artist)
         XCTAssertNoThrow(try artist.inspect().find(text: "M83"))
 
-        // With an image URL the row renders CachedCircularArtwork instead of the
+        // With an image URL the row renders CachedArtistArtwork instead of the
         // person glyph, which is the branch the other cases never reach.
         let artistWithArtwork = PinnedRowView(
             item: .artist(
