@@ -26,7 +26,8 @@ extension PlaybackSessionViewModel {
         case .ready(let deviceID):
             SpotiglassLog.info(
                 .playback,
-                "SDK ready deviceID=\(deviceID) previousDeviceID=\(self.deviceID ?? "<nil>") autoResumeOnNextReady=\(autoResumeOnNextReady)"
+                PlayerLine.ready(
+                    service, deviceID: deviceID, previous: self.deviceID, autoResume: autoResumeOnNextReady)
             )
             // A reloaded SDK page registers a new device, so a late `ready` for
             // a superseded one comes from an old page. A player that keeps one
@@ -36,7 +37,8 @@ extension PlaybackSessionViewModel {
                 supersededSDKDeviceIDs.contains(deviceID)
             {
                 guard self.deviceID == nil, reclaimableSDKDeviceID == deviceID else {
-                    SpotiglassLog.info(.playback, "Ignoring stale SDK ready deviceID=\(deviceID)")
+                    SpotiglassLog.info(
+                        .playback, "Ignoring stale \(self.service.playerLogName) ready deviceID=\(deviceID)")
                     return
                 }
                 supersededSDKDeviceIDs.remove(deviceID)
@@ -304,7 +306,7 @@ extension PlaybackSessionViewModel {
                     action: .retryTransfer
                 ))
         case .log(let message):
-            SpotiglassLog.info(.playback, "Spotify playback SDK: \(message)")
+            SpotiglassLog.info(.playback, "\(service.playerLogName): \(message)")
         case .playerChanged:
             // A pause from a media key, Control Center or AirPods shows at once instead of at
             // the next poll, 2 to 20 s later (#645). The read goes through the same checks as

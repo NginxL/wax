@@ -146,6 +146,26 @@ final class MusicServiceStoreTests: XCTestCase {
         XCTAssertEqual(store.addableServices, [])
     }
 
+    /// Every launch with Apple Music added: access is still allowed, so the root view reports
+    /// the service as added again. Nothing changed, so nothing is saved, and the "Music services:
+    /// added=… active=…" line that goes with each save isn't written (#1191). A real addition
+    /// still saves.
+    func testAnAdditionThatChangesNothingIsNotSavedAgain() {
+        let storage = CountingSelectionStorage(services: [.appleMusic], active: .appleMusic)
+        let store = MusicServiceStore(storage: storage)
+        XCTAssertEqual(storage.saves, 0, "restoring a saved list saves nothing")
+
+        for _ in 0..<3 { store.completeAddition(of: .appleMusic) }
+        XCTAssertEqual(storage.saves, 0)
+        XCTAssertEqual(store.services, [.appleMusic])
+        XCTAssertEqual(store.active, .appleMusic)
+
+        store.completeAddition(of: .spotify)
+        XCTAssertEqual(storage.saves, 1)
+        XCTAssertEqual(storage.stringArray(forKey: MusicServiceStore.servicesKey), ["appleMusic", "spotify"])
+        XCTAssertEqual(storage.string(forKey: MusicServiceStore.activeKey), "appleMusic")
+    }
+
     func testCancellingAnAdditionGoesBack() {
         let store = MusicServiceStore(
             storage: InMemoryMusicServiceSelectionStorage(services: [.appleMusic], active: .appleMusic)
@@ -737,5 +757,23 @@ private struct ImmediateSpotifyAuthorizationFlow: SpotifyAuthorizationFlowing {
             codeVerifier: try PKCE.makeCodeVerifier(),
             redirectURI: URL(string: "http://127.0.0.1:43824/callback")!
         )
+    }
+}
+
+/// Counts how often the service list is saved (each save writes the list, then the active one).
+private final class CountingSelectionStorage: MusicServiceSelectionStorage {
+    private let storage: InMemoryMusicServiceSelectionStorage
+    private(set) var saves = 0
+
+    init(services: [MusicService], active: MusicService) {
+        storage = InMemoryMusicServiceSelectionStorage(services: services, active: active)
+    }
+
+    func string(forKey key: String) -> String? { storage.string(forKey: key) }
+    func stringArray(forKey key: String) -> [String]? { storage.stringArray(forKey: key) }
+
+    func set(_ value: Any?, forKey key: String) {
+        if key == MusicServiceStore.servicesKey { saves += 1 }
+        storage.set(value, forKey: key)
     }
 }

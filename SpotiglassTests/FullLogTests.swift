@@ -416,6 +416,229 @@ final class FullLogTests: XCTestCase {
         XCTAssertTrue(named, "\(lines)")
     }
 
+    /// Clicks in Settings, as the log of #1191 has them: `row 2 of 3 on  “”` for a sidebar row
+    /// and `on scrollarea “”` for a button. The window is the real one, with the real panes: a
+    /// click beside a sidebar row's text, one on its text, and one on a button the hit test
+    /// stops short of (it answers with the scroll area around the form) each name what was hit.
+    func testClicksInSettingsNameTheRowAndTheButton() async throws {
+        AppKitTestSupport.activateAppIfNeeded()
+        let store = try ViewTestHost.makeSettingsStore()
+        try store.mutate { $0.appearance.language = .english }
+        let manager = CommandPaletteManager()
+        let auth = AuthViewModel(
+            settings: SpotifyAuthSettings(defaults: makeEphemeralDefaults()),
+            refreshTokenStore: MemoryOnlyRefreshTokenStore()
+        )
+        // Not started under the test host: it only gives the Account pane its Updates group.
+        let sparkle = SparkleUpdaterController()
+        let controller = SettingsWindowController(frameAutosaveName: nil, present: { $0.orderBack(nil) })
+        controller.show {
+            SpotiglassSettingsView(
+                keymapStore: manager.keymapStore, settingsStore: store, equalizerEngine: AudioEqualizerEngine(),
+                updater: sparkle.updater
+            )
+            .environmentObject(auth)
+        }
+        let window = try XCTUnwrap(controller.window)
+        defer {
+            AppKitTestSupport.closeWindowSafely(window)
+            ViewTestHost.tearDownAll()
+        }
+        await AppKitTestSupport.settle()
+        var lines: [String] = []
+        let log = InteractionLog(lookupBudget: 60) { lines.append($0) }
+        defer { CallLog.noteInteraction(CallLog.Interaction(id: 0, label: "none", at: 0)) }
+        guard Self.readAccessibilityTree(of: window) else {
+            throw XCTSkip("The test host has no accessibility API in this environment.")
+        }
+
+        /// The line for a click at `point`, a place on screen as accessibility gives it.
+        func click(at point: @escaping () -> NSPoint?, until done: @escaping (String) -> Bool) async -> String {
+            var last = ""
+            _ = await AppKitTestSupport.settle(until: {
+                lines = []
+                guard let onScreen = point(),
+                    let event = NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: window.convertPoint(fromScreen: onScreen),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                else { return false }
+                log.handle(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                last = lines.first ?? ""
+                return done(last)
+            })
+            return last
+        }
+        let rowText = SpotiglassL10n.string("settings.section.appearance", locale: store.appLocale)
+
+        let besideTheText = await click(
+            at: {
+                Self.frames(in: window, role: kAXRowRole).dropFirst().first.map { NSPoint(x: $0.maxX - 24, y: $0.midY) }
+            },
+            until: { $0.contains("“\(rowText)”") })
+        XCTAssertTrue(
+            besideTheText.contains("click in window “\(window.title)” row 2 of 3 on cell “\(rowText)”;"), besideTheText)
+
+        let onTheText = await click(
+            at: {
+                Self.frames(in: window, role: kAXStaticTextRole, value: rowText).first.map {
+                    NSPoint(x: $0.midX, y: $0.midY)
+                }
+            },
+            until: { $0.contains("“\(rowText)”") })
+        XCTAssertTrue(onTheText.contains(" row 2 of 3 on statictext “\(rowText)”;"), onTheText)
+
+        // "-12 dB" beside the preamp slider: the hit test answers with the scroll area for it.
+        let lowest = try XCTUnwrap(Self.descriptions(in: window, role: kAXButtonRole).first { $0.hasSuffix("12 dB") })
+        let onTheButton = await click(
+            at: {
+                Self.frames(in: window, role: kAXButtonRole, description: lowest).first.map {
+                    NSPoint(x: $0.midX, y: $0.midY)
+                }
+            },
+            until: { $0.contains("button") })
+        XCTAssertTrue(onTheButton.contains(" on button “\(lowest)”"), onTheButton)
+        // Click #15 of that log: Check for Updates, in the Account pane behind the profile chip.
+        let chip = try XCTUnwrap(
+            Self.frames(in: window, role: kAXUnknownRole).first, "The profile chip isn't in the accessibility tree")
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let press = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: window.convertPoint(fromScreen: NSPoint(x: chip.midX, y: chip.midY)),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            window.sendEvent(press)
+        }
+        let check = SpotiglassL10n.string("app.menu.checkForUpdates")
+        let onCheckForUpdates = await click(
+            at: {
+                _ = Self.readAccessibilityTree(of: window)
+                return Self.frames(in: window, role: kAXButtonRole, description: check).first.map {
+                    NSPoint(x: $0.midX, y: $0.midY)
+                }
+            },
+            until: { $0.contains("button") })
+        XCTAssertTrue(onCheckForUpdates.contains(" on button “\(check)”"), onCheckForUpdates)
+
+        for line in [besideTheText, onTheText, onTheButton, onCheckForUpdates] {
+            XCTAssertFalse(line.contains(" on  “”"), line)
+            XCTAssertFalse(line.contains("scrollarea “”"), line)
+        }
+    }
+
+    /// The frames, in AppKit's screen coordinates, of the window's accessibility elements with
+    /// `role` (and `value` or `description`, when given), in the order VoiceOver reads them.
+    private static func frames(
+        in window: NSWindow, role: String, value: String? = nil, description: String? = nil
+    ) -> [NSRect] {
+        elements(in: window, role: role).compactMap { element in
+            if let value, attribute(element, kAXValueAttribute) as? String != value { return nil }
+            if let description, attribute(element, kAXDescriptionAttribute) as? String != description { return nil }
+            var position = CGPoint.zero
+            var size = CGSize.zero
+            guard let positionValue = attribute(element, kAXPositionAttribute),
+                let sizeValue = attribute(element, kAXSizeAttribute),
+                CFGetTypeID(positionValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID()
+            else { return nil }
+            // The type was checked above.
+            AXValueGetValue(positionValue as! AXValue, .cgPoint, &position)
+            AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+            // Accessibility counts down from the top of the first screen, AppKit up from its bottom.
+            let top = NSScreen.screens.first?.frame.maxY ?? 0
+            return NSRect(x: position.x, y: top - position.y - size.height, width: size.width, height: size.height)
+        }
+    }
+
+    private static func descriptions(in window: NSWindow, role: String) -> [String] {
+        elements(in: window, role: role).compactMap { attribute($0, kAXDescriptionAttribute) as? String }
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    private static func elements(in window: NSWindow, role: String) -> [AXUIElement] {
+        let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
+        let windows = attribute(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        var queue = windows.filter { attribute($0, kAXTitleAttribute) as? String == window.title }
+        var found: [AXUIElement] = []
+        while !queue.isEmpty {
+            let element = queue.removeFirst()
+            if attribute(element, kAXRoleAttribute) as? String == role { found.append(element) }
+            queue += attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        }
+        return found
+    }
+
+    /// The window lines of a launch in the log of #1191: eight for the menu bar's copies macOS
+    /// keeps per screen, and two for helper windows one point wide. None is a window of Wax's.
+    func testMacOSsOwnWindowsGetNoLine() {
+        let fixture = InteractionFixture()
+        defer { fixture.close() }
+        var lines: [String] = []
+        let log = InteractionLog(lookupBudget: 60) { lines.append($0) }
+        log.start()
+        defer { log.stop() }
+        let menuBarCopy = NSMenuBarReplicantWindow(
+            contentRect: NSRect(x: 0, y: 1410, width: 3440, height: 30), styleMask: [.borderless], backing: .buffered,
+            defer: true)
+        let untitled = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1, height: 32), styleMask: [.borderless], backing: .buffered,
+            defer: true)
+        untitled.title = "Untitled"
+        let nameless = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1, height: 32), styleMask: [.borderless], backing: .buffered,
+            defer: true)
+        for window in [menuBarCopy, untitled, nameless] { window.isReleasedWhenClosed = false }
+        let center = NotificationCenter.default
+
+        for window in [menuBarCopy, untitled, nameless] {
+            center.post(name: NSWindow.didChangeScreenNotification, object: window)
+            center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        XCTAssertEqual(lines, [])
+
+        center.post(name: NSWindow.didChangeScreenNotification, object: fixture.window)
+        XCTAssertEqual(lines.count, 1, "\(lines)")
+        XCTAssertTrue(
+            lines.first?.hasPrefix("window window “Fixture” moved to another screen: 320x") == true, "\(lines)")
+    }
+
+    /// Apple Music's player wrote "Starting Spotify playback SDK connect generation=1
+    /// timeout=15.0s", "SDK ready deviceID=apple-music-this-mac …" and "Spotify playback SDK
+    /// connect command sent generation=1" (#1191). The lines both players share name the
+    /// player's own service; Spotify's keep their words.
+    func testTheSharedPlayerLinesNameTheirOwnService() {
+        typealias Line = PlaybackSessionViewModel.PlayerLine
+        let first = PlaybackHostGeneration(rawValue: 1)
+        let appleMusic = [
+            Line.connecting(.appleMusic, generation: first, timeout: 15),
+            Line.ready(.appleMusic, deviceID: "apple-music-this-mac", previous: nil, autoResume: true),
+            Line.connectSent(.appleMusic, generation: first),
+        ]
+        XCTAssertEqual(
+            appleMusic,
+            [
+                "Starting Apple Music player connect generation=1 timeout=15.0s",
+                "Apple Music player ready deviceID=apple-music-this-mac previousDeviceID=<nil> autoResumeOnNextReady=true",
+                "Apple Music player connect command sent generation=1",
+            ])
+        XCTAssertFalse(appleMusic.contains { $0.contains("Spotify") || $0.contains("SDK") }, "\(appleMusic)")
+        XCTAssertEqual(
+            [
+                Line.connecting(.spotify, generation: first, timeout: 15),
+                Line.ready(.spotify, deviceID: "abc", previous: "old", autoResume: false),
+                Line.connectSent(.spotify, generation: first),
+            ],
+            [
+                "Starting Spotify playback SDK connect generation=1 timeout=15.0s",
+                "Spotify playback SDK ready deviceID=abc previousDeviceID=old autoResumeOnNextReady=false",
+                "Spotify playback SDK connect command sent generation=1",
+            ])
+    }
+
     /// Reads the window's whole accessibility tree through the API VoiceOver uses, so SwiftUI has
     /// built its elements, as it has in the app. `false` where the test host has no such API.
     private static func readAccessibilityTree(of window: NSWindow) -> Bool {
@@ -834,6 +1057,10 @@ private final class FailingURLProtocol: URLProtocol {
 
     override func stopLoading() {}
 }
+
+/// Stands in for the copy of the menu bar macOS keeps in every app for each screen: the log
+/// tells that window by the name of its class.
+private final class NSMenuBarReplicantWindow: NSWindow {}
 
 /// A window with a button and a five-row list, for interaction lines.
 @MainActor

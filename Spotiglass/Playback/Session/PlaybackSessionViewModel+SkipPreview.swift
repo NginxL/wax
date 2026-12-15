@@ -279,7 +279,8 @@ extension PlaybackSessionViewModel {
             // try?: a cancelled wait is a newer skip or the end of the preview; the guard below sees it.
             try? await clock.sleep(until: deadline, tolerance: nil)
             guard !Task.isCancelled, let self else { return }
-            SpotiglassLog.info(.playback, "Spotify didn't report the skipped-to song; showing its latest report")
+            SpotiglassLog.info(
+                .playback, "\(self.service.logName) didn't report the skipped-to song; showing its latest report")
             // An error since then (sign in again, Premium) says what to do: it stays.
             if case .error = self.connectionState {
                 self.endSkipPreview()
