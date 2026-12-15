@@ -294,8 +294,11 @@ final class SpotiglassPlaybackHost: ObservableObject {
     /// same switch and a new song adds one song however many windows are open.
     let queueAutoplay: QueueAutoplay
 
-    /// The Web Playback SDK page. `nil` for a service whose player needs no web view.
-    private let webView: AccessibilityHiddenPlaybackWebView?
+    // Creating the first WKWebView starts WebKit's GPU process. Keep that out
+    // of app initialization (#1188). The commander holds an early load request
+    // until the first window mounts the view.
+    private let coordinator: SpotifyPlaybackWebViewCoordinator?
+    private(set) var webView: AccessibilityHiddenPlaybackWebView?
     private weak var attachedContainer: SpotiglassPlaybackHostContainer?
     private var mountedContainers: [ObjectIdentifier: WeakContainer] = [:]
 
@@ -324,15 +327,10 @@ final class SpotiglassPlaybackHost: ObservableObject {
             playbackProvider?.deliver(envelope)
         }
 
-        let webView = HiddenPlaybackWebView.makeWebView(
-            commander: commander,
-            coordinator: coordinator
-        )
-
         self.playbackViewModel = playbackViewModel
         self.playbackProvider = playbackProvider
         self.commander = commander
-        self.webView = webView
+        self.coordinator = coordinator
         queueAutoplay = .forService(
             playbackProvider.service,
             session: playbackViewModel,
@@ -362,7 +360,7 @@ final class SpotiglassPlaybackHost: ObservableObject {
         self.playbackProvider = provider
         self.playbackViewModel = playbackViewModel
         self.commander = WebPlaybackViewCommander()
-        self.webView = nil
+        self.coordinator = nil
         queueAutoplay = .forService(provider.service, session: playbackViewModel, provider: provider)
     }
 
@@ -393,6 +391,9 @@ final class SpotiglassPlaybackHost: ObservableObject {
     }
 
     private func attachWebView(to container: SpotiglassPlaybackHostContainer) {
+        if webView == nil, let coordinator {
+            webView = HiddenPlaybackWebView.makeWebView(commander: commander, coordinator: coordinator)
+        }
         guard let webView else { return }
         webView.removeFromSuperview()
         container.addSubview(webView)

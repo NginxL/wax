@@ -69,7 +69,10 @@ final class HiddenPlaybackWebViewSmokeTests: XCTestCase {
         let first = SpotiglassPlaybackHostContainer(frame: .zero)
         let second = SpotiglassPlaybackHostContainer(frame: .zero)
 
+        XCTAssertNil(host.webView, "App initialization must not start WebKit before a window mounts")
         host.mount(first)
+        let original = host.webView
+        XCTAssertNotNil(original)
         host.mount(second)
 
         XCTAssertEqual(first.subviews.count, 1)
@@ -79,6 +82,7 @@ final class HiddenPlaybackWebViewSmokeTests: XCTestCase {
 
         XCTAssertTrue(first.subviews.isEmpty)
         XCTAssertEqual(second.subviews.count, 1)
+        XCTAssertTrue(second.subviews.first === original)
 
         host.unmount(second)
         XCTAssertTrue(second.subviews.isEmpty)
