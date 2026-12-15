@@ -2,6 +2,21 @@
 
 Wax was called Spotiglass until November 2026. Entries from before the rename use the old name.
 
+## [0.8.257] - 2026-12-15
+
+### Fixed
+
+- The Search, Home and Liked Songs tiles were a little bigger and rounder than the playlist covers below them, so the sidebar column did not line up. Pinned artists were circles. Every sidebar tile, covers and pinned artists included, is now the same size and the same squircle shape. ([#1047](https://github.com/isaaclins/wax/issues/1047), [#1185](https://github.com/isaaclins/wax/pull/1185))
+
+### Improved
+
+- Search had a grey tile while Home and Liked Songs were blue, and Liked Songs switched between a filled and an outlined heart depending on whether it was selected. Search, Home and Liked Songs share one blue tile with the same white symbol, at the same size and weight. ([#1047](https://github.com/isaaclins/wax/issues/1047), [#1185](https://github.com/isaaclins/wax/pull/1185))
+
+### Behind the scenes
+
+- The sidebar test only checked tile frames and solid pixels, so it passed even though the drawn tiles still differed. A test now compares every pixel each sidebar tile draws against one shared shape, and it fails on the old code. ([#1047](https://github.com/isaaclins/wax/issues/1047), [#1185](https://github.com/isaaclins/wax/pull/1185))
+- Nobody had written down who chooses Apple Music's streaming quality, or what had been checked about songs failing to decode on their first play after launch. The notes now say who picks the stream quality and what was verified about the first-play failures, and the cause is still open. ([#1186](https://github.com/isaaclins/wax/issues/1186), [#1193](https://github.com/isaaclins/wax/pull/1193))
+
 ## [0.8.256] - 2026-12-15
 
 ### Fixed
