@@ -80,6 +80,12 @@ enum InteractionLatency {
         /// What this one is held to, when not ``InteractionLatency/budgetMilliseconds``: the work
         /// of a follow-up frame gets one display refresh (#752).
         var budgetMilliseconds: Double?
+        /// Set when the probe couldn't get its tries done because the app had no key window
+        /// (another app on the same desktop took the keyboard and kept it): a setup failure, not a
+        /// slow interaction (#1195).
+        var setupProblem: String?
+        /// Tries done again because the app had lost its key window, for the report.
+        var triesRedone = 0
 
         var median: Double? {
             let sorted = milliseconds.sorted()
@@ -99,7 +105,7 @@ enum InteractionLatency {
         }
 
         var isWithinBudget: Bool {
-            guard let gated else { return false }
+            guard setupProblem == nil, let gated else { return false }
             return gated <= budgetMilliseconds ?? InteractionLatency.budgetMilliseconds
         }
     }
@@ -121,23 +127,36 @@ enum InteractionLatency {
             setupFailure == nil && !measurements.isEmpty && measurements.allSatisfy(\.isWithinBudget)
         }
 
+        /// Nothing was slow: only checks the app had no key window for failed (#1195).
+        private var onlySetupProblems: Bool {
+            setupFailure == nil && measurements.contains { $0.setupProblem != nil }
+                && measurements.allSatisfy { $0.setupProblem != nil || $0.isWithinBudget }
+        }
+
         /// One line per interaction, for the CI log and `scripts/latency-test.sh`.
         func summaryLines() -> [String] {
             var lines = [
                 "Wax \(appVersion) (\(configuration)), one frame = \(Self.format(frameMilliseconds)) ms included: "
-                    + (passes ? "every interaction within budget" : "over budget")
+                    + (passes
+                        ? "every interaction within budget"
+                        : onlySetupProblems ? "a check couldn't run: the app had no key window" : "over budget")
             ]
             if let setupFailure { lines.append("setup failed: \(setupFailure)") }
             for m in measurements {
-                let verdict = m.isWithinBudget ? "ok  " : "SLOW"
+                let verdict = m.setupProblem != nil ? "SETUP" : m.isWithinBudget ? "ok  " : "SLOW"
                 let tries = m.milliseconds.map { Self.format($0) }.joined(separator: " ")
                 let timeouts =
                     m.timedOut > 0
                     ? "  (\(m.timedOut) never showed: \(Set(m.problems).sorted().joined(separator: "; ")))" : ""
+                let setup = m.setupProblem.map { "  (setup failed: \($0))" } ?? ""
+                let redone =
+                    m.triesRedone > 0
+                    ? "  (\(m.triesRedone) \(m.triesRedone == 1 ? "try" : "tries") redone: the app had lost its key window)"
+                    : ""
                 lines.append(
                     "\(verdict) \(m.id.padding(toLength: 24, withPad: " ", startingAt: 0)) "
                         + "median \(m.median.map(Self.format) ?? "-") ms, checked \(m.gated.map { $0.isFinite ? Self.format($0) : "never" } ?? "-") ms"
-                        + "  [\(tries)]\(timeouts)  \(m.title)"
+                        + "  [\(tries)]\(timeouts)\(setup)\(redone)  \(m.title)"
                 )
             }
             return lines

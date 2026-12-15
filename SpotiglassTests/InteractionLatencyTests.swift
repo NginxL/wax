@@ -170,6 +170,31 @@ final class InteractionLatencyTests: XCTestCase {
         XCTAssertTrue(lines[2].contains("1 never showed: not shown after 3 s (palette closed)"))
     }
 
+    /// The scrubber on #1185's full run: 8 of 8 tries with "key window none", because a test
+    /// run's window on the same Mac had the keyboard. Reported as a setup failure with its own
+    /// words, never as a slow interaction (#1195).
+    func testTriesWithoutAKeyWindowAreASetupFailureNotASlowInteraction() {
+        let lost = "the app had no key window in 8 tries: another app kept the keyboard (key window none)"
+        let scrub = Measurement(
+            id: "player.scrub", title: "Click in the scrubber", milliseconds: [], timedOut: 0, setupProblem: lost
+        )
+        XCTAssertFalse(scrub.isWithinBudget)
+        let report = InteractionLatency.Report(
+            appVersion: "0.8.258", configuration: "Release", frameMilliseconds: 16.7, measurements: [scrub],
+            setupFailure: nil
+        )
+        XCTAssertFalse(report.passes)
+        XCTAssertTrue(report.summaryLines()[0].hasSuffix("a check couldn't run: the app had no key window"))
+        let line = report.summaryLines()[1]
+        XCTAssertTrue(line.hasPrefix("SETUP player.scrub"), line)
+        XCTAssertTrue(line.contains("setup failed: \(lost)"), line)
+        XCTAssertFalse(line.contains("never showed"), line)
+
+        // Tries done again once the app had its window back count like any other.
+        let redone = Measurement(id: "a", title: "a", milliseconds: [20, 21, 22], timedOut: 0, triesRedone: 2)
+        XCTAssertTrue(redone.isWithinBudget)
+    }
+
     /// ⌥⌘S, ⌥⌘R, ⌘→ and ⌘[ live only in the menu bar, and SwiftUI's menu bar items ignore a key
     /// made with `NSEvent.keyEvent`: in screenshot mode none of them ever did anything (#677). The
     /// probe's keys are made as the keyboard's are, from a Core Graphics event, on the key that
