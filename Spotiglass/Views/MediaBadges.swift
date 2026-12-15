@@ -66,7 +66,8 @@ struct LikedSongsArtwork: View {
     var cornerRadius: CGFloat = SpotiglassDesign.cornerS
 
     var body: some View {
-        // A glossy tile in the accent color with a white heart, the same everywhere (#976).
+        // A glossy blue tile with a white heart, the same everywhere (#976): the sidebar's symbol
+        // tile blue, so Home and the Liked Songs page match the sidebar row (#1047).
         WaxIconTile(
             systemImage: Self.systemImage,
             color: Self.tileColor,
@@ -78,7 +79,7 @@ struct LikedSongsArtwork: View {
 
     /// Filled everywhere, like Home's house, whether or not the row is selected (#1047).
     static let systemImage = "heart.fill"
-    static let tileColor: WaxLook.TileColor = .accent
+    static let tileColor: WaxLook.TileColor = SidebarSymbolTile.color
 
     /// The heart is a cover's emblem rather than an icon's symbol, so it leaves more room.
     static let glyphShare: CGFloat = 0.42
