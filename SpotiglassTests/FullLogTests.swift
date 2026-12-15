@@ -561,36 +561,59 @@ final class FullLogTests: XCTestCase {
     // the main thread waits on a semaphore, and a hang of any length costs no real time. A real
     // sleep long enough to catch made Xcode take a busy test run's runner for hung.
 
-    /// Sparkle opens its alert inside a main-queue block. Give only the
-    /// modal loop a turn between pings, without returning to the main queue.
-    func testResponsiveModalLoopAnswersWhileTheMainQueueIsOccupied() throws {
+    /// The "You're up to date" alert, as the log of #1190 has it: Sparkle runs it with
+    /// `NSAlert.runModal` from a block on the main queue, so for as long as it is open the main
+    /// queue runs nothing else while the alert's own run loop goes on answering clicks. Here a
+    /// main-queue block turns the modal run loop by hand for 700 ms of the watch's clock: no line.
+    /// Then the loop stops turning for 700 ms with the "alert" still open: that is a real block,
+    /// and it gets its line with the stack.
+    func testAModalLoopRunFromAMainQueueBlockIsOnlyAHangOnceItStopsTurning() throws {
         let clock = HangClock()
         let lines = HangLines()
         let watch = HangWatch(threshold: 0.25, stillBlockedAfter: 0.4, clock: clock.read, write: lines.append)
-        let mode = RunLoop.Mode.modalPanel
+        let modal = CFRunLoopMode(RunLoop.Mode.modalPanel.rawValue as CFString)
         let port = Port()
-        RunLoop.main.add(port, forMode: mode)
+        RunLoop.main.add(port, forMode: .modalPanel)
         defer { port.invalidate() }
         watch.start()
         defer { watch.stop() }
 
-        for _ in 0..<7 {
-            Self.blockMainThread {
-                watch.look()
-                clock.advance(0.1)
+        let closed = expectation(description: "The alert's block returned")
+        let ranBehindTheAlert = HangLines()
+        let whileItAnswered = HangLines()
+        let afterItStalled = HangLines()
+        DispatchQueue.main.async {
+            DispatchQueue.main.async { ranBehindTheAlert.append("a main-queue block") }
+            for _ in 0..<7 {
+                Self.blockMainThread {
+                    watch.look()
+                    clock.advance(0.1)
+                }
+                CFRunLoopRunInMode(modal, 0, false)
             }
-            CFRunLoopRunInMode(CFRunLoopMode(mode.rawValue as CFString), 0, false)
-        }
-        Self.blockMainThread { watch.look() }
-        XCTAssertTrue(lines.all.isEmpty, "\(lines.all)")
+            Self.blockMainThread { watch.look() }
+            lines.all.forEach(whileItAnswered.append)
 
-        // Stop servicing the same loop. A genuine hang must still be caught.
-        Self.blockMainThread {
-            clock.advance(0.7)
-            watch.look()
+            // Nothing turns the modal loop for 700 ms.
+            Self.blockMainThread {
+                clock.advance(0.7)
+                watch.look()
+            }
+            CFRunLoopRunInMode(modal, 0, false)
+            Self.blockMainThread { watch.look() }
+            lines.all.forEach(afterItStalled.append)
+            // Read before this block returns and frees the main queue.
+            if ranBehindTheAlert.all.isEmpty { ranBehindTheAlert.append("held") }
+            closed.fulfill()
         }
-        let line = try XCTUnwrap(Self.firstLine(in: lines))
+        wait(for: [closed], timeout: 10)
+
+        // Otherwise this test replays nothing: the queue has to be held as under Sparkle's alert.
+        XCTAssertEqual(ranBehindTheAlert.all.first, "held", "The main queue ran while the modal block was open")
+        XCTAssertEqual(whileItAnswered.all, [], "An alert that answers was reported as a blocked main thread")
+        let line = try XCTUnwrap(afterItStalled.all.first, "No line for a 700 ms block with the alert open")
         XCTAssertTrue(line.hasPrefix("MAIN THREAD BLOCKED for 700.0 ms"), line)
+        XCTAssertTrue(line.contains("main thread stack at 700.0 ms:"), line)
     }
 
     /// The main thread is blocked for 700 ms: the watch writes one line that says so and shows
