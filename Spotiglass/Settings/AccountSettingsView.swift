@@ -182,7 +182,9 @@ struct AccountSettingsView: View {
             } catch {
                 SpotiglassLog.error(
                     .settings, "Saving the log copy for a bug report failed: \(SpotiglassLog.describe(error))")
-                await MainActor.run {
+                // Not `MainActor.run`: an alert run inside a main-actor job holds the main queue,
+                // and the player bar with it, until OK is pressed (#1190).
+                MainRunLoop.outsideTheMainQueue {
                     let alert = NSAlert(error: error)
                     alert.messageText = SpotiglassL10n.string("settings.account.diagnostics.saveFailed")
                     alert.runModal()
