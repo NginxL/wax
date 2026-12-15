@@ -81,6 +81,7 @@ final class InteractionLog {
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                     guard let window = note.object as? NSWindow else { return }
                     MainActor.assumeIsolated {
+                        guard Self.isOneOfWaxsWindows(window) else { return }
                         let frame = window.frame
                         let visible = window.occlusionState.contains(.visible) ? "visible" : "hidden"
                         self?.write(
@@ -174,6 +175,9 @@ final class InteractionLog {
         var window: String
         var view: String
         var row: String?
+        /// The list and the row under the pointer, to name the row by its text.
+        weak var table: NSTableView?
+        var rowIndex = -1
     }
 
     /// Notes an interaction now and writes its line once the next frame is committed.
@@ -194,7 +198,7 @@ final class InteractionLog {
             guard let self else { return }
             let frameAfter = ProcessInfo.processInfo.systemUptime - start
             var line = "#\(id) \(description)"
-            if let control = self.control(at: screenPoint, in: window) {
+            if let control = self.control(at: screenPoint, in: window, row: (target?.table, target?.rowIndex ?? -1)) {
                 line += " on \(control)"
             } else if let view {
                 line += " on \(view)"
@@ -226,6 +230,8 @@ final class InteractionLog {
             if let table = current as? NSTableView {
                 let row = table.row(at: table.convert(event.locationInWindow, from: nil))
                 target.row = row >= 0 ? "row \(row + 1) of \(table.numberOfRows)" : "between rows"
+                target.table = table
+                target.rowIndex = row
                 break
             }
             view = current.superview
@@ -241,7 +247,13 @@ final class InteractionLog {
 
     /// The control under `point` as accessibility names it: "button “Next”" or "cell “Song” in
     /// row". Stops for the session once a lookup costs more than ``lookupBudget``.
-    private func control(at point: NSPoint?, in window: NSWindow?) -> String? {
+    ///
+    /// The hit test alone names too little in a SwiftUI form or list (#1191): for some buttons it
+    /// stops at the scroll area around them, a text keeps its words in its value, not its label,
+    /// and the empty part of a list row is an element with no role, no name and no parent. So a
+    /// nameless container is searched for the element under the point, a text is named by its
+    /// words, and a row nothing else named is named by the first text in it.
+    private func control(at point: NSPoint?, in window: NSWindow?, row: (table: NSTableView?, index: Int)) -> String? {
         guard lookupsAllowed, let point, let content = window?.contentView else { return nil }
         let start = ProcessInfo.processInfo.systemUptime
         defer {
@@ -257,6 +269,9 @@ final class InteractionLog {
             }
         }
         var element = content.accessibilityHitTest(point)
+        if let hit = element as? NSObject, Self.name(of: hit).isEmpty, let inside = Self.element(in: hit, at: point) {
+            element = inside
+        }
         var parts: [String] = []
         for _ in 0..<4 {
             // Asked by message, not through a cast: SwiftUI's own elements answer these but don't
@@ -265,17 +280,85 @@ final class InteractionLog {
             guard let current = element as? NSObject else { break }
             let object: AnyObject = current
             let role = (object.accessibilityRole?() ?? nil)?.rawValue ?? ""
-            let label = object.accessibilityLabel?() ?? nil ?? ""
-            let title = object.accessibilityTitle?() ?? nil ?? ""
-            let identifier = object.accessibilityIdentifier?() ?? ""
-            let name = [label, title].first { !$0.isEmpty } ?? identifier
-            if !name.isEmpty || parts.isEmpty {
+            let name = Self.name(of: current)
+            // An element with neither a role nor a name says nothing.
+            if !name.isEmpty || (parts.isEmpty && !role.isEmpty) {
                 parts.append("\(role.replacingOccurrences(of: "AX", with: "").lowercased()) “\(name)”")
             }
             if parts.count >= 2 || role == NSAccessibility.Role.row.rawValue { break }
             element = object.accessibilityParent?() ?? nil
         }
+        if !parts.contains(where: { !$0.hasSuffix("“”") }), let table = row.table, row.index >= 0,
+            row.index < table.numberOfRows, table.numberOfColumns > 0,
+            let cell = table.view(atColumn: 0, row: row.index, makeIfNecessary: false),
+            let text = Self.firstText(in: cell, depth: 0)
+        {
+            return "cell “\(text)”"
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " in ")
+    }
+
+    /// What accessibility calls `element`: its label, its title, for a text its words, else its
+    /// identifier.
+    private static func name(of element: NSObject) -> String {
+        let object: AnyObject = element
+        let label = object.accessibilityLabel?() ?? nil ?? ""
+        let title = object.accessibilityTitle?() ?? nil ?? ""
+        if let name = [label, title].first(where: { !$0.isEmpty }) { return name }
+        if (object.accessibilityRole?() ?? nil) == .staticText, let words = words(of: element) { return words }
+        return object.accessibilityIdentifier?() ?? ""
+    }
+
+    /// A text element's value when it is a string. By selector: Swift can't pick between the
+    /// declarations of `accessibilityValue` on an `AnyObject`.
+    private static func words(of element: NSObject) -> String? {
+        let value = Selector(("accessibilityValue"))
+        guard element.responds(to: value) else { return nil }
+        let words = element.perform(value)?.takeUnretainedValue() as? String
+        return words?.isEmpty == false ? words : nil
+    }
+
+    /// Lists are left alone: asking one for its children builds an element for every row.
+    private static let rolesNotSearched: Set<NSAccessibility.Role> = [.table, .outline, .list, .browser]
+    private static let searchDepth = 8
+    private static let childrenSearched = 64
+
+    /// The innermost element in `container` whose frame holds `point`, if any lies deeper than
+    /// `container` itself.
+    private static func element(in container: NSObject, at point: NSPoint) -> NSObject? {
+        var found: NSObject?
+        var current = container
+        for _ in 0..<searchDepth {
+            let object: AnyObject = current
+            if let role = object.accessibilityRole?() ?? nil, rolesNotSearched.contains(role) { break }
+            let children = (object.accessibilityChildren?() ?? nil) ?? []
+            let next = children.prefix(childrenSearched).lazy.compactMap { $0 as? NSObject }.first {
+                (($0 as AnyObject).accessibilityFrame?() ?? .zero).contains(point)
+            }
+            guard let next else { break }
+            found = next
+            current = next
+        }
+        return found
+    }
+
+    /// The words of the first text in `element`, itself included.
+    private static func firstText(in element: NSObject, depth: Int) -> String? {
+        let object: AnyObject = element
+        if (object.accessibilityRole?() ?? nil) == .staticText, let words = words(of: element) { return words }
+        guard depth < 6 else { return nil }
+        for child in ((object.accessibilityChildren?() ?? nil) ?? []).prefix(childrenSearched) {
+            if let child = child as? NSObject, let words = firstText(in: child, depth: depth + 1) { return words }
+        }
+        return nil
+    }
+
+    /// macOS keeps windows of its own in every app: a copy of the menu bar for each screen
+    /// (`NSMenuBarReplicantWindow`, eight lines at a launch with two screens) and helper windows
+    /// one point wide or high. Nobody sees them as Wax's windows, so they get no line (#1191).
+    private static func isOneOfWaxsWindows(_ window: NSWindow) -> Bool {
+        guard window.frame.width > 1, window.frame.height > 1 else { return false }
+        return !String(describing: type(of: window)).hasPrefix("NSMenuBar")
     }
 
     private static func name(_ window: NSWindow) -> String {

@@ -18,6 +18,23 @@ enum MusicService: String, CaseIterable, Equatable, Hashable {
         }
     }
 
+    /// The service in log lines, which are English in every language.
+    var logName: String {
+        switch self {
+        case .spotify: "Spotify"
+        case .appleMusic: "Apple Music"
+        }
+    }
+
+    /// The service's player in the log lines both players share (#1191): Spotify's is its Web
+    /// Playback SDK page, Apple Music's is MusicKit's player.
+    var playerLogName: String {
+        switch self {
+        case .spotify: "Spotify playback SDK"
+        case .appleMusic: "Apple Music player"
+        }
+    }
+
     /// Palette command that switches to this service (default ⌃1 / ⌃2).
     var switchCommandID: String {
         switch self {
@@ -260,6 +277,7 @@ final class MusicServiceStore: ObservableObject {
     func completeAddition(of service: MusicService) {
         guard availableServices.contains(service) else { return }
         let wasPending = pendingAddition == service
+        let before = (services: services, active: active)
         if !services.contains(service) {
             services.append(service)
         }
@@ -270,6 +288,8 @@ final class MusicServiceStore: ObservableObject {
         } else if active == nil {
             active = service
         }
+        // Apple Music being allowed at every launch lands here too: nothing to save then (#1191).
+        guard services != before.services || active != before.active else { return }
         persist()
     }
 

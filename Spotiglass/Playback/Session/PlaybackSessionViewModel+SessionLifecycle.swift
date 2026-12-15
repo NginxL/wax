@@ -107,13 +107,30 @@ extension PlaybackSessionViewModel {
         connectPlaybackHost(generation: generation)
     }
 
+    /// The lines both services' players write, named after the service they are about. They
+    /// said "Spotify playback SDK" for Apple Music's player too (#1191).
+    enum PlayerLine {
+        static func connecting(_ service: MusicService, generation: PlaybackHostGeneration, timeout: Double) -> String {
+            "Starting \(service.playerLogName) connect generation=\(generation.rawValue) timeout=\(timeout)s"
+        }
+
+        static func connectSent(_ service: MusicService, generation: PlaybackHostGeneration) -> String {
+            "\(service.playerLogName) connect command sent generation=\(generation.rawValue)"
+        }
+
+        static func ready(_ service: MusicService, deviceID: String, previous: String?, autoResume: Bool) -> String {
+            "\(service.playerLogName) ready deviceID=\(deviceID) previousDeviceID=\(previous ?? "<nil>") autoResumeOnNextReady=\(autoResume)"
+        }
+    }
+
     /// Loads and connects a fresh player for `generation` and arms the connect timeout.
     /// Every way into `.connecting` goes through here, so none of them can spin forever:
     /// the timeout is the only thing that ends `.connecting` when the SDK never says ready (#598).
     private func connectPlaybackHost(generation: PlaybackHostGeneration) {
         SpotiglassLog.info(
             .playback,
-            "Starting Spotify playback SDK connect generation=\(generation.rawValue) timeout=\(Self.durationSeconds(playbackHostConnectTimeout))s"
+            PlayerLine.connecting(
+                service, generation: generation, timeout: Self.durationSeconds(playbackHostConnectTimeout))
         )
         provider.loadPlayer(generation: generation)
         playbackHostConnectTask = Task { [weak self] in
@@ -126,10 +143,7 @@ extension PlaybackSessionViewModel {
             do {
                 try await self.provider.connectPlayer(generation: generation)
                 guard self.ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
-                SpotiglassLog.info(
-                    .playback,
-                    "Spotify playback SDK connect command sent generation=\(generation.rawValue)"
-                )
+                SpotiglassLog.info(.playback, PlayerLine.connectSent(self.service, generation: generation))
             } catch {
                 guard self.ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
                 self.cancelPlaybackHostConnectTimeout()
