@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// What the Apple Music provider starts. URIs are the `applemusic:<kind>:<id>` references the
 /// Apple Music browsing provider hands out.
@@ -28,6 +29,123 @@ struct AppleMusicPlayerState: Equatable {
     var positionMilliseconds: Int
     var shuffle: Bool
     var repeatMode: MusicRepeatMode
+
+    /// A queue can contain the same song twice. Only return to the very same occurrence.
+    struct Entry: Equatable {
+        let id: String
+        let index: Int
+    }
+    var entry: Entry?
+}
+
+/// The two queue entries the player left, and when each change reached Wax.
+struct AppleMusicFailureQuery: Sendable {
+    let firstID: String
+    let secondID: String
+    let firstChange: Date
+    let secondChange: Date
+
+    // The service reported its failures about 50 ms after the matching player
+    // changes in #1187. Allow for delivery skew, but never reuse an old failure.
+    static let tolerance: TimeInterval = 0.5
+
+    func confirms(_ failures: [String: Date]) -> Bool {
+        guard let first = failures[firstID], let second = failures[secondID] else { return false }
+        return first < second && abs(first.timeIntervalSince(firstChange)) <= Self.tolerance
+            && abs(second.timeIntervalSince(secondChange)) <= Self.tolerance
+    }
+}
+
+protocol AppleMusicFailureConfirming: Sendable {
+    func confirms(_ query: AppleMusicFailureQuery) async throws -> Bool
+}
+
+/// MusicKit doesn't expose the reason for an advance. The player service's
+/// failure carries the exact queue entry ID, even for duplicate songs. Keep
+/// only those IDs and timestamps, never the message (it can name a song).
+struct AppleMusicFailureLog: AppleMusicFailureConfirming {
+    @concurrent func confirms(_ query: AppleMusicFailureQuery) async throws -> Bool {
+        let store = try OSLogStore.local()
+        let start = store.position(date: query.firstChange.addingTimeInterval(-AppleMusicFailureQuery.tolerance))
+        let predicate = NSPredicate(
+            format: "process == 'RemotePlayerService' AND subsystem == 'com.apple.amp.mediaplaybackcore' "
+                + "AND category == 'Playback' AND composedMessage CONTAINS 'itemDidFailToPlayToEnd'")
+        var failures: [String: Date] = [:]
+        for case let record as OSLogEntryLog in try store.getEntries(at: start, matching: predicate) {
+            try Task.checkCancellation()
+            if let id = Self.failedEntry(in: record.composedMessage), id == query.firstID || id == query.secondID {
+                failures[id] = record.date
+                if query.confirms(failures) { return true }
+            }
+        }
+        return false
+    }
+
+    static func failedEntry(in message: String) -> String? {
+        guard message.contains("itemDidFailToPlayToEnd"),
+            let error = message.range(of: "Error Domain=MPCEnginePlayerError Code=17 "),
+            let field = message[error.upperBound...].range(of: "contentItemID="),
+            let end = message[field.upperBound...].firstIndex(of: ",")
+        else { return nil }
+        return String(message[field.upperBound..<end])
+    }
+}
+
+/// Rapid advances only warrant a lookup. Media keys can move through a queue
+/// just as fast without sending any command through Wax (#1187).
+private struct AppleMusicDroppedSongs {
+    private var previous: (state: AppleMusicPlayerState, at: TimeInterval)?
+    private var first: (state: AppleMusicPlayerState, at: TimeInterval)?
+    private var skippingFrom: AppleMusicPlayerState.Entry?
+
+    mutating func skipping() {
+        skippingFrom = previous?.state.entry
+        previous = nil
+        first = nil
+    }
+
+    struct Candidate {
+        let song: AppleMusicPlayerState
+        let query: AppleMusicFailureQuery
+    }
+
+    mutating func observe(_ state: AppleMusicPlayerState, at now: TimeInterval) -> Candidate? {
+        if let skippingFrom, state.entry == skippingFrom { return nil }
+        skippingFrom = nil
+        guard state.status == .playing, let entry = state.entry else {
+            previous = nil
+            first = nil
+            return nil
+        }
+        // At the boundary the old entry can report zero again before its ID changes.
+        // A real backward seek resets this history when the command goes out.
+        if let previous, previous.state.entry == entry,
+            state.positionMilliseconds < previous.state.positionMilliseconds,
+            let length = previous.state.current?.durationMilliseconds,
+            previous.state.positionMilliseconds >= length - AppleMusicSongChange.endMargin
+        {
+            return nil
+        }
+        defer { previous = (state, now) }
+        guard let previous, let before = previous.state.entry, entry != before else { return nil }
+        let elapsed = Double(previous.state.positionMilliseconds) / 1000 + (now - previous.at)
+        guard entry.index == before.index + 1, entry.id != before.id,
+            let length = previous.state.current?.durationMilliseconds,
+            elapsed < Double(length - AppleMusicSongChange.endMargin) / 1000
+        else {
+            first = nil
+            return nil
+        }
+        defer { first = (previous.state, now) }
+        guard let first, let original = first.state.entry, now - first.at <= 2 else { return nil }
+        let date = Date()
+        return Candidate(
+            song: first.state,
+            query: AppleMusicFailureQuery(
+                firstID: original.id, secondID: before.id,
+                firstChange: date.addingTimeInterval(first.at - now), secondChange: date))
+
+    }
 }
 
 /// The seam between the provider and MusicKit's `ApplicationMusicPlayer`.
@@ -41,6 +159,8 @@ protocol AppleMusicPlayerControlling: AnyObject {
     /// and this throws `CancellationError` and leaves the queue alone.
     func play(_ request: AppleMusicQueueRequest, isCurrent: @escaping @MainActor () -> Bool) async throws
     func pause()
+    /// Pause on this song at zero without replacing the queue. False if the queue changed.
+    func pauseAndReturn(to entry: AppleMusicPlayerState.Entry) -> Bool
     func resume() async throws
     /// Called when the player's status, rate or current song changed by itself: a media key,
     /// Control Center, AirPods, the end of a song (#645).
@@ -60,8 +180,8 @@ protocol AppleMusicPlayerControlling: AnyObject {
     /// Adds an item at the very end of the queue, after everything queued (Autoplay, #613).
     func append(uri: String, isCurrent: @escaping @MainActor () -> Bool) async throws
     func readState() -> AppleMusicPlayerState
-    /// The entries after the current one, in play order.
-    func readUpcoming() -> [MusicTrack]
+    /// The queue after the current entry, or the one the player is returning to.
+    func readUpcoming(after entry: AppleMusicPlayerState.Entry?) -> [MusicTrack]
     /// Takes the entries at these places in ``readUpcoming()`` out of the queue (#628) and keeps
     /// them under the receipt's id for ``restoreUpcoming(_:)``. Places past the end are left out.
     func removeUpcoming(at positions: [Int]) -> QueueRemovalReceipt
@@ -74,6 +194,10 @@ protocol AppleMusicPlayerControlling: AnyObject {
     /// after another like an undo (#851). `isCurrent` is asked before each goes back in.
     func moveUpcoming(from sources: [Int], to targets: [Int], isCurrent: @escaping @MainActor () -> Bool)
         async throws
+}
+
+extension AppleMusicPlayerControlling {
+    func readUpcoming() -> [MusicTrack] { readUpcoming(after: nil) }
 }
 
 /// Apple Music behind ``MusicPlaybackProvider``, played by MusicKit's `ApplicationMusicPlayer`.
@@ -99,6 +223,11 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
     var eventHandler: ((MusicPlaybackEventEnvelope) -> Void)?
 
     private let player: any AppleMusicPlayerControlling
+    private let uptime: () -> TimeInterval
+    private var drops = AppleMusicDroppedSongs()
+    private let failureLog: any AppleMusicFailureConfirming
+    private(set) var failureCheck: Task<Void, Never>?
+    private var failedSong: AppleMusicPlayerState?
     /// Bumped by every play, so only the latest one replaces the queue.
     private var playGeneration: UInt64 = 0
     /// The last "Add to queue" still running. Adds run one after another, so they land in the
@@ -139,7 +268,14 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
 
     var isQueueSettling: Bool { runningPlayGeneration != nil }
 
-    init(player: (any AppleMusicPlayerControlling)? = nil, queueReadWaitLimit: Duration = .seconds(15)) {
+    init(
+        player: (any AppleMusicPlayerControlling)? = nil,
+        queueReadWaitLimit: Duration = .seconds(15),
+        failureLog: any AppleMusicFailureConfirming = AppleMusicFailureLog(),
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.failureLog = failureLog
+        self.uptime = uptime
         self.player = player ?? MusicKitApplicationPlayer()
         self.queueReadWaitLimit = queueReadWaitLimit
         self.player.onPlayerChange = { [weak self] in self?.playerChanged() }
@@ -184,6 +320,8 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
         session &+= 1
         runningPlayGeneration = nil
         releaseQueueReads()
+        resetDrops()
+        failedSong = nil
         player.stop()
         isSessionEnded = true
     }
@@ -194,26 +332,31 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
         playGeneration &+= 1
         let generation = playGeneration
         let queueRequest = try Self.queueRequest(for: request)
+        resetDrops()
         let session = session
         let run = Task { @MainActor [weak self, player] in
+            // The first read after play returns already belongs to this queue.
+            // Don't let a later task race that read and miss the original song.
+            defer { self?.playFinished(generation: generation) }
             try await player.play(queueRequest, isCurrent: { [weak self] in self?.playGeneration == generation })
             // A play that returns has set its queue, so the ended session's songs are gone,
             // even if a newer play is on its way. Cleared here, inside the play, so an add
             // waiting for it (``latestPlay``) sees it; a play that failed leaves the old queue
             // hidden, and one that outlived a sign-out doesn't count.
-            if let self, self.session == session { self.isSessionEnded = false }
+            if let self, self.session == session {
+                self.isSessionEnded = false
+                self.failedSong = nil
+            }
             // The removals asked for before this play were made in the queue it replaced (#944).
             self?.removalsReplaced(by: generation)
         }
         runningPlayGeneration = generation
-        latestPlay = Task { [weak self] in
-            _ = await run.result
-            self?.playFinished(generation: generation)
-        }
+        latestPlay = Task { _ = await run.result }
         try await perform { try await run.value }
     }
 
     func pause(deviceID: String) async throws {
+        resetDrops()
         player.pause()
     }
 
@@ -222,14 +365,19 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
     }
 
     func seek(to milliseconds: Int, deviceID: String) async throws {
+        resetDrops()
         player.seek(toMilliseconds: max(0, milliseconds))
     }
 
     func skipToNext(deviceID: String) async throws {
+        resetDrops(skipping: true)
+        failedSong = nil
         try await perform { try await player.skipToNext() }
     }
 
     func skipToPrevious(deviceID: String) async throws {
+        resetDrops(skipping: true)
+        failedSong = nil
         try await perform { try await player.skipToPrevious() }
     }
 
@@ -314,8 +462,8 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
     /// The session uses explicit pause / resume for a player without pushed state; this is
     /// only reached by callers that toggle directly.
     func togglePlayPause(commandID: UInt64?) async throws {
-        if player.readState().status == .playing {
-            player.pause()
+        if failedSong == nil, player.readState().status == .playing {
+            try await pause(deviceID: Self.deviceID)
         } else {
             try await resumePlayer()
         }
@@ -325,7 +473,7 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
         if playing {
             try await resumePlayer()
         } else {
-            player.pause()
+            try await pause(deviceID: Self.deviceID)
         }
     }
 
@@ -340,21 +488,80 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
                 service: .appleMusic, reason: .notFound,
                 detail: "Nothing to resume: no song was started since Apple Music connected")
         }
+        if let entry = failedSong?.entry, player.readState().entry != entry,
+            !player.pauseAndReturn(to: entry)
+        {
+            throw MusicPlaybackError(service: .appleMusic, reason: .notFound)
+        }
+        failedSong = nil
+        resetDrops()
         try await perform { try await player.resume() }
     }
 
     // MARK: - Reads
 
+    private func resetDrops(skipping: Bool = false) {
+        failureCheck?.cancel()
+        failureCheck = nil
+        if skipping {
+            drops.skipping()
+        } else {
+            drops = AppleMusicDroppedSongs()
+        }
+    }
+
+    /// A system log read can take a second. Neither the main thread nor the
+    /// player's normal reads wait for it. A new command cancels the result.
+    private func checkFailures(_ candidate: AppleMusicDroppedSongs.Candidate) {
+        let started = uptime()
+        failureCheck = Task { [weak self, failureLog] in
+            let confirmed: Bool
+            do {
+                confirmed = try await failureLog.confirms(candidate.query)
+            } catch {
+                // No access or no readable evidence: keep following the player.
+                SpotiglassLog.debug(.playback, "Could not confirm Apple Music failures (\(type(of: error)))")
+                confirmed = false
+            }
+            guard let self, !Task.isCancelled else { return }
+            failureCheck = nil
+            guard confirmed, uptime() - started <= 3, let entry = candidate.song.entry else { return }
+            let current = player.readState()
+            guard current.status == .playing, let index = current.entry?.index, index >= entry.index + 2,
+                player.pauseAndReturn(to: entry)
+            else { return }
+            resetDrops()
+            var first = candidate.song
+            first.status = .paused
+            first.positionMilliseconds = 0
+            failedSong = first
+            playerChanged()
+        }
+    }
+
     func fetchPlaybackState() async throws -> MusicPlaybackSnapshot? {
         guard !isSessionEnded else { return nil }
-        let state = player.readState()
+        var state = player.readState()
+        let failedToPlay = failedSong != nil
+        if let failedSong {
+            // The pause and the queue change can arrive separately. Keep the failed
+            // song in the bar through trailing reports from the entries we just left.
+            if state.entry == failedSong.entry && state.status != .playing {
+                self.failedSong = nil
+            } else {
+                state = failedSong
+            }
+        } else if !isQueueSettling, let pair = drops.observe(state, at: uptime()), failureCheck == nil {
+            checkFailures(pair)
+        }
         guard let current = state.current else { return nil }
         return MusicPlaybackSnapshot(
             transport: MusicPlaybackTransport(shuffle: state.shuffle, repeatMode: state.repeatMode),
             activeDevice: nil,
             isPlaying: state.status == .playing,
             item: .track(current),
-            progressMilliseconds: state.positionMilliseconds
+            progressMilliseconds: state.positionMilliseconds,
+            failedToPlay: failedToPlay
         )
     }
 
@@ -364,7 +571,7 @@ final class AppleMusicPlaybackProvider: MusicPlaybackProvider {
     func fetchQueue() async throws -> MusicPlaybackQueue {
         await waitForLatestPlay()
         guard !isSessionEnded else { return MusicPlaybackQueue(queue: []) }
-        return MusicPlaybackQueue(queue: player.readUpcoming().map { .track($0) })
+        return MusicPlaybackQueue(queue: player.readUpcoming(after: failedSong?.entry).map { .track($0) })
     }
 
     /// Only the latest play's end lets the queue reads go: a replaced play finishing late (or

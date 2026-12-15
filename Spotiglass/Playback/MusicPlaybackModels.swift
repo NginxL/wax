@@ -464,19 +464,23 @@ struct MusicPlaybackSnapshot: Equatable {
     let item: MusicPlaybackItem?
     /// Current playback position (Spotify: `progress_ms`).
     let progressMilliseconds: Int?
+    /// The player gave up on the song and was returned to it, paused (#1187).
+    let failedToPlay: Bool
 
     init(
         transport: MusicPlaybackTransport,
         activeDevice: MusicPlaybackDevice?,
         isPlaying: Bool,
         item: MusicPlaybackItem? = nil,
-        progressMilliseconds: Int? = nil
+        progressMilliseconds: Int? = nil,
+        failedToPlay: Bool = false
     ) {
         self.transport = transport
         self.activeDevice = activeDevice
         self.isPlaying = isPlaying
         self.item = item
         self.progressMilliseconds = progressMilliseconds
+        self.failedToPlay = failedToPlay
     }
 }
 
