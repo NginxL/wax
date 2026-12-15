@@ -30,6 +30,7 @@ extension PlaybackSessionViewModel {
     }
 
     func shouldRunTransportPolling(for state: PlaybackConnectionState? = nil) -> Bool {
+        guard canUsePlayer else { return false }
         let state = state ?? connectionState
         return TransportPollScheduling.shouldRunTransportPolling(
             isAppActive: isAppActive,

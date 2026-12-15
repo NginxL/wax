@@ -163,6 +163,9 @@ final class SpotiglassPlaybackHosts: ObservableObject {
         states
             .map(\.hasSpotifySession)
             .removeDuplicates()
+            .handleEvents(receiveOutput: { [weak self] signedIn in
+                self?.spotify.playbackViewModel.hasServiceSession = signedIn
+            })
             .dropFirst()
             .filter { !$0 }
             .sink { [weak self] _ in
@@ -208,6 +211,7 @@ final class SpotiglassPlaybackHosts: ObservableObject {
     /// Spotify's player stops when its session ends (``followSpotifySession(_:)``), which every
     /// removal of Spotify goes through.
     func servicesChanged(to services: [MusicService]) {
+        spotify.playbackViewModel.isServiceAdded = services.contains(.spotify)
         defer { addedServices = services }
         guard let previous = addedServices,
             previous.contains(.appleMusic), !services.contains(.appleMusic),

@@ -77,6 +77,7 @@ extension PlaybackSessionViewModel {
     }
 
     func start(recoveryCause: PlaybackHostRecoveryCause = .manualReconnect) {
+        guard canUsePlayer else { return }
         switch connectionState {
         case .disconnected, .error, .unavailable:
             break
@@ -282,6 +283,7 @@ extension PlaybackSessionViewModel {
     /// Retries Spotify “transfer playback” to this device after API or transport failures that set `action` to `.retryTransfer`.
     /// If no device ID is known, falls back to `start()` (full Web Playback SDK reconnect).
     func retryPlaybackTransfer() async {
+        guard canUsePlayer else { return }
         let generation = playbackHostGeneration
         guard ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
         guard let deviceID else {

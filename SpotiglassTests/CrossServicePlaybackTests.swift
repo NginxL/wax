@@ -52,6 +52,68 @@ final class CrossServicePlaybackTests: XCTestCase {
         }
     }
 
+    /// #1189: the Spotify player exists at launch even with only Apple Music
+    /// added. Any read without a session would fail the scope preflight.
+    func testThreeActivationsWithoutSpotifyNeverReadOrOfferReconnect() async {
+        let api = MockPlaybackAPI()
+        let denied = SpotifyAPIError.insufficientScope(
+            requiredScopes: ["user-read-playback-state"], message: nil, details: "Scope preflight denied")
+        api.fetchPlayerSnapshotError = denied
+        api.fetchAvailableDevicesErrors = [denied]
+        let commander = MockWebPlaybackCommander()
+        let spotify = SpotiglassPlaybackHost(
+            provider: SpotifyPlaybackProvider(playbackAPI: api, webCommander: commander),
+            clock: ManualPlaybackClock())
+        let hosts = hosts(spotify: spotify, player: ScriptedAppleMusicPlayer())
+        let services = MusicServiceStore(
+            storage: InMemoryMusicServiceSelectionStorage(services: [.appleMusic], active: .appleMusic))
+        let states = CurrentValueSubject<AppConnectionState, Never>(.signedOut)
+        hosts.follow(addedServices: services.$services)
+        hosts.followSpotifySession(states)
+        let player = spotify.playbackViewModel
+
+        player.start(recoveryCause: .startupTask)
+        for _ in 0..<3 {
+            player.isAppActive = false
+            await player.appBecameActive()
+            XCTAssertTrue(player.isAppActive)
+            XCTAssertEqual(player.connectionState, .disconnected)
+        }
+        // Even a saved session cannot authorize reads of a removed service.
+        states.send(
+            .signedIn(
+                AuthenticatedSession(
+                    accessToken: "token", tokenType: "Bearer", scope: "streaming", expiresAt: .distantFuture)))
+        await player.appBecameActive()
+        states.send(.signedOut)
+        await hosts.spotifyStop?.value
+        services.completeAddition(of: .spotify)
+        await player.appBecameActive()
+        await player.syncTransportFromSpotify()
+        await player.refreshConnectDevices(force: true)
+        XCTAssertTrue(api.actions.isEmpty)
+        XCTAssertTrue(commander.loadedHostGenerations.isEmpty)
+        XCTAssertNil(player.transportPollTask)
+        XCTAssertFalse(player.connectDevicesRefreshFailed)
+        XCTAssertEqual(player.connectionState, .disconnected)
+    }
+
+    func testActivationStillReadsSignedInSpotifyWhileBrowsingAppleMusic() async {
+        let api = MockPlaybackAPI()
+        let (spotify, _) = pausedSpotify(api: api, clock: ManualPlaybackClock())
+        let hosts = hosts(spotify: spotify, player: ScriptedAppleMusicPlayer())
+        let services = MusicServiceStore(
+            storage: InMemoryMusicServiceSelectionStorage(services: [.appleMusic, .spotify], active: .appleMusic))
+        let session = AuthenticatedSession(
+            accessToken: "token", tokenType: "Bearer", scope: "user-read-playback-state", expiresAt: .distantFuture)
+        hosts.follow(addedServices: services.$services)
+        hosts.followSpotifySession(CurrentValueSubject<AppConnectionState, Never>(.signedIn(session)))
+        hosts.gate(activeService: services.active)
+        await spotify.playbackViewModel.appBecameActive()
+        XCTAssertEqual(api.actions, ["fetchPlayerSnapshot", "fetchAvailableDevices"])
+        XCTAssertNotNil(spotify.playbackViewModel.transportPollTask)
+    }
+
     /// Apple Music's player, playing Piranguera for real (the scripted MusicKit player has it
     /// queued and playing).
     private func playingAppleMusic(in hosts: SpotiglassPlaybackHosts, player: ScriptedAppleMusicPlayer) async throws

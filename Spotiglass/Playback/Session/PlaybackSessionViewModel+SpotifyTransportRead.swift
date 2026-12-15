@@ -53,7 +53,7 @@ extension PlaybackSessionViewModel {
         }
 
         repeat {
-            guard ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
+            guard canUsePlayer, ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
             transportSyncQueued = false
             transportSyncInFlight = true
             transportSyncGeneration = generation
@@ -68,7 +68,7 @@ extension PlaybackSessionViewModel {
                 let volumeMutationVersionAtRequest = volumeMutationVersion
                 let pressSerialAtRequest = playPauseRequestSerial
                 let snapshot = try await provider.fetchPlaybackState()
-                guard ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
+                guard canUsePlayer, ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
                 // Checked before the read is applied: applying it can end the expectation.
                 let readHoldsSettle =
                     snapshot.map {
@@ -119,7 +119,7 @@ extension PlaybackSessionViewModel {
                 }
                 refreshTrayOutputSymbol()
             } catch {
-                guard ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
+                guard canUsePlayer, ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
                 if Self.isBenignTransportSyncCancellation(error) {
                     break
                 }
@@ -153,7 +153,7 @@ extension PlaybackSessionViewModel {
         minimumShuffleMutationVersion: UInt64?,
         generation: PlaybackHostGeneration
     ) {
-        guard ownsPlaybackHostGeneration(generation), transportSyncQueued else {
+        guard canUsePlayer, ownsPlaybackHostGeneration(generation), transportSyncQueued else {
             resumeTransportSyncWaiters(in: generation)
             return
         }
@@ -422,7 +422,7 @@ extension PlaybackSessionViewModel {
         let generation = generation ?? playbackHostGeneration
         guard ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return true }
         // Services without device transfer have no device list to show.
-        guard let deviceTransfer = provider.deviceTransfer else { return true }
+        guard canUsePlayer, let deviceTransfer = provider.deviceTransfer else { return true }
         if !force,
             let lastConnectDevicesRefreshAt,
             clock.now < lastConnectDevicesRefreshAt.advanced(by: connectDevicesFreshnessWindow)
