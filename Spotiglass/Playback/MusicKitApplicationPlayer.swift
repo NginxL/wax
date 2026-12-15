@@ -305,6 +305,16 @@ final class MusicKitApplicationPlayer: AppleMusicPlayerControlling {
         soundWatch.watch("pause", for: .holdsStill, sentAt: sentAt, requestedAt: PlaybackTrace.shared.recentRequestAt)
     }
 
+    func pauseAndReturn(to entry: AppleMusicPlayerState.Entry) -> Bool {
+        let queue = player.queue
+        guard let original = queue.entries.first(where: { $0.id == entry.id }) else { return false }
+        pause()
+        PlaybackTrace.shared.command("returnToEntry", "first song that failed")
+        queue.currentEntry = original
+        positionWatch.reset()
+        return true
+    }
+
     func resume() async throws {
         PlaybackTrace.shared.command("play", "(resume)")
         let requestedAt = PlaybackTrace.shared.recentRequestAt
@@ -538,15 +548,16 @@ final class MusicKitApplicationPlayer: AppleMusicPlayerControlling {
             current: currentTrack,
             positionMilliseconds: positionMilliseconds,
             shuffle: player.state.shuffleMode == .songs,
-            repeatMode: Self.repeatMode(player.state.repeatMode)
+            repeatMode: Self.repeatMode(player.state.repeatMode),
+            entry: current.flatMap { song in currentIndex.map { .init(id: song.id, index: $0) } }
         )
     }
 
-    func readUpcoming() -> [MusicTrack] {
+    func readUpcoming(after entry: AppleMusicPlayerState.Entry?) -> [MusicTrack] {
         guard !starts.hidesRefusedQueue else { return [] }
         noteEntries()
         let entries = Array(player.queue.entries)
-        guard let currentID = player.queue.currentEntry?.id,
+        guard let currentID = entry?.id ?? player.queue.currentEntry?.id,
             let currentIndex = entries.firstIndex(where: { $0.id == currentID })
         else { return [] }
         let lookaheadEnd = currentIndex + 1 + Self.upcomingArtistLookahead

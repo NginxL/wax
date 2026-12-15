@@ -110,6 +110,208 @@ final class AppleMusicPlaybackProviderTests: XCTestCase {
         XCTAssertEqual(queue.queue.compactMap(Self.uri), Array(Self.uris[2...]))
     }
 
+    private enum FailureLog: AppleMusicFailureConfirming {
+        case confirmed, outsideSkips, unreadable
+
+        func confirms(_ query: AppleMusicFailureQuery) async throws -> Bool {
+            switch self {
+            case .confirmed:
+                return query.confirms([query.firstID: query.firstChange, query.secondID: query.secondChange])
+            case .outsideSkips: return false
+            case .unreadable: throw CocoaError(.fileReadNoPermission)
+            }
+        }
+    }
+
+    /// #1187: one play, then five advances. The first new entry still reports
+    /// the old position and the next arrives before a second read of that entry.
+    func testFailedSongsStopAtThePressedEntryAndPlayRetriesIt() async throws {
+        let player = ScriptedAppleMusicPlayer()
+        let provider = AppleMusicPlaybackProvider(
+            player: player, failureLog: FailureLog.confirmed, uptime: { player.now })
+        let session = PlaybackSessionViewModel(provider: provider, clock: ManualPlaybackClock())
+        try await provider.connectPlayer(generation: session.playbackHostGeneration)
+        session.setActivePlaybackDeviceID(AppleMusicPlaybackProvider.deviceID)
+        player.delaysReturn = true
+        let list = (1...27).map { "applemusic:song:\($0)" }
+        await session.playFromPlaylist(clickedURI: list[16], playableURIs: list)
+        player.advance(by: 2.7)
+        await session.syncTransportFromSpotify()
+        XCTAssertEqual(session.currentNowPlayingURI, list[16])
+
+        for (step, delay) in [1.027, 0.675, 0.779, 0.641, 0.649].enumerated() {
+            player.advance(by: delay)
+            player.advanceOnFailure(carryingPosition: step == 0)
+            await session.syncTransportFromSpotify()
+            await provider.failureCheck?.value
+            await session.syncTransportFromSpotify()
+            if step == 0 {
+                XCTAssertNil(session.refusedPlayPause)
+                XCTAssertTrue(Self.isPlaying(session))
+            } else {
+                XCTAssertTrue(Self.isPaused(session))
+                XCTAssertEqual(session.currentNowPlayingURI, list[16])
+                XCTAssertEqual(session.currentNowPlaying?.positionMilliseconds, 0)
+                XCTAssertEqual(session.refusedPlayPause?.title, SpotiglassL10n.string("playback.refused.play"))
+            }
+        }
+        XCTAssertEqual(player.commands, ["play", "pause and return"])
+        // MusicKit has not acknowledged the pause yet. Up Next must already
+        // be relative to the song shown, through the three trailing reports.
+        let remaining = try await provider.fetchQueue().queue.compactMap(Self.uri)
+        XCTAssertEqual(remaining, Array(list.dropFirst(17)))
+
+        player.finishReturn()
+        await session.syncTransportFromSpotify()
+        XCTAssertEqual(player.readState().current?.uri, list[16])
+        XCTAssertNotNil(session.refusedPlayPause)
+        await session.requestTogglePlayPause()?.value
+        try await Self.read(session, player, at: 1)
+        XCTAssertEqual(player.commands.last, "resume")
+        XCTAssertTrue(Self.isPlaying(session))
+        XCTAssertEqual(session.currentNowPlayingURI, list[16])
+        XCTAssertNil(session.refusedPlayPause)
+    }
+
+    func testPlayingAnotherSongClearsTheFailureLine() async throws {
+        let player = ScriptedAppleMusicPlayer()
+        let provider = AppleMusicPlaybackProvider(
+            player: player, failureLog: FailureLog.confirmed, uptime: { player.now })
+        let session = PlaybackSessionViewModel(provider: provider, clock: ManualPlaybackClock())
+        try await provider.connectPlayer(generation: session.playbackHostGeneration)
+        session.setActivePlaybackDeviceID(AppleMusicPlaybackProvider.deviceID)
+        await session.playFromPlaylist(clickedURI: Self.uris[0], playableURIs: Self.uris)
+        await session.syncTransportFromSpotify()
+        for _ in 0..<2 {
+            player.advance(by: 0.6)
+            player.advanceOnFailure()
+            await session.syncTransportFromSpotify()
+        }
+        await provider.failureCheck?.value
+        await session.syncTransportFromSpotify()
+        XCTAssertNotNil(session.refusedPlayPause)
+        await session.play(uri: Self.uris[1])
+        await session.syncTransportFromSpotify()
+        XCTAssertTrue(Self.isPlaying(session))
+        XCTAssertEqual(session.currentNowPlayingURI, Self.uris[1])
+        XCTAssertNil(session.refusedPlayPause)
+    }
+
+    func testFastOutsideSkipsAndUnreadableLogLeaveThePlayerAlone() async throws {
+        for evidence in [FailureLog.outsideSkips, .unreadable] {
+            let player = ScriptedAppleMusicPlayer()
+            let provider = AppleMusicPlaybackProvider(player: player, failureLog: evidence, uptime: { player.now })
+            try await provider.play(.items(uris: Self.uris, startURI: nil), deviceID: "x")
+            _ = try await provider.fetchPlaybackState()
+            for gap in [0.675, 0.779] {
+                player.advance(by: gap)
+                player.advanceOnFailure()
+                _ = try await provider.fetchPlaybackState()
+            }
+            let lookup = try XCTUnwrap(provider.failureCheck)
+            await lookup.value
+            let state = try await provider.fetchPlaybackState()
+            XCTAssertEqual(state?.playbackNowPlaying?.uri, Self.uris[2])
+            XCTAssertEqual(state?.isPlaying, true)
+            XCTAssertEqual(state?.failedToPlay, false)
+            XCTAssertEqual(player.commands, ["play"])
+        }
+    }
+
+    func testConfirmationAfterTimeoutOrNewCommandDoesNothing() async throws {
+        struct DelayedLog: AppleMusicFailureConfirming {
+            let replies: AsyncStream<Bool>
+            func confirms(_ query: AppleMusicFailureQuery) async throws -> Bool {
+                var answers = replies.makeAsyncIterator()
+                return await answers.next() ?? false
+            }
+        }
+        for timeout in [true, false] {
+            let player = ScriptedAppleMusicPlayer()
+            let (replies, reply) = AsyncStream<Bool>.makeStream()
+            let provider = AppleMusicPlaybackProvider(
+                player: player, failureLog: DelayedLog(replies: replies), uptime: { player.now })
+            try await provider.play(.items(uris: Self.uris, startURI: nil), deviceID: "x")
+            _ = try await provider.fetchPlaybackState()
+            for _ in 0..<2 {
+                player.advance(by: 0.65)
+                player.advanceOnFailure()
+                _ = try await provider.fetchPlaybackState()
+            }
+            let lookup = try XCTUnwrap(provider.failureCheck)
+            if timeout {
+                player.advance(by: 4)
+            } else {
+                try await provider.skipToNext(deviceID: "x")
+                player.advance(by: 0.4)
+            }
+            reply.yield(true)
+            reply.finish()
+            await lookup.value
+            XCTAssertEqual(player.readState().current?.uri, Self.uris[timeout ? 2 : 3])
+            XCTAssertFalse(player.commands.contains("pause and return"))
+        }
+    }
+
+    func testOnlyMatchingFailuresForBothQueueEntriesCount() {
+        let first = Date(timeIntervalSinceReferenceDate: 100)
+        let second = first.addingTimeInterval(0.675)
+        let pair = AppleMusicFailureQuery(firstID: "Q::A", secondID: "Q::B", firstChange: first, secondChange: second)
+        let event =
+            "itemDidFailToPlayToEnd: - error:Error Domain=MPCEnginePlayerError Code=17 "
+            + "UserInfo={contentItemID=Q::A, NSDebugDescription=Player item failed to play to end}"
+        XCTAssertEqual(AppleMusicFailureLog.failedEntry(in: event), "Q::A")
+        XCTAssertNil(
+            AppleMusicFailureLog.failedEntry(in: event.replacingOccurrences(of: "Code=17 ", with: "Code=171 ")))
+        XCTAssertNil(
+            AppleMusicFailureLog.failedEntry(
+                in: "CurrentItemDidChange [ReasonForCurrentItemDidChange = ReasonAdvanceAtEnd]"))
+        XCTAssertFalse(pair.confirms(["Q::A": first]))
+        XCTAssertFalse(pair.confirms(["Q::A": first, "Q::BB": second]))
+        XCTAssertFalse(pair.confirms(["Q::A": first.addingTimeInterval(-6), "Q::B": second]))
+        XCTAssertTrue(
+            pair.confirms(["Q::A": first.addingTimeInterval(0.051), "Q::B": second.addingTimeInterval(0.052)]))
+    }
+
+    func testEndsSkipsAndNewPlaysBreakARunOfEarlyChanges() async throws {
+        let player = ScriptedAppleMusicPlayer()
+        let provider = AppleMusicPlaybackProvider(
+            player: player, failureLog: FailureLog.confirmed, uptime: { player.now })
+        let list = (1...12).map { "applemusic:song:\($0)" }
+        try await provider.play(.items(uris: list, startURI: nil), deviceID: "x")
+        func read() async throws {
+            let state = try await provider.fetchPlaybackState()
+            XCTAssertEqual(state?.failedToPlay, false)
+            XCTAssertEqual(state?.isPlaying, true)
+        }
+        try await read()
+        player.advance(by: 240)  // the last read was at zero, in the background
+        player.advanceOnFailure()
+        try await read()
+        player.advanceOnFailure()
+        try await read()
+        try await provider.skipToNext(deviceID: "x")
+        try await read()  // the player still reports the song we skipped
+        player.advance(by: 0.4)
+        try await read()
+        player.advanceOnFailure()
+        try await read()
+        try await provider.play(.items(uris: list, startURI: list[5]), deviceID: "x")
+        try await read()
+        player.advanceOnFailure()
+        try await read()
+        player.advance(by: 10)
+        player.advanceOnFailure()
+        try await read()
+        try await provider.seek(to: 239_000, deviceID: "x")
+        try await read()
+        player.advanceOnFailure()
+        try await read()
+        player.advanceOnFailure()
+        try await read()
+        XCTAssertFalse(player.commands.contains("pause and return"))
+    }
+
     func testAddToQueuePlaysInTheOrderAdded() async throws {
         let player = ScriptedAppleMusicPlayer()
         let provider = AppleMusicPlaybackProvider(player: player)
@@ -3206,7 +3408,7 @@ final class ScriptedAppleMusicPlayer: AppleMusicPlayerControlling {
         await withCheckedContinuation { lookupWaiters.append((name, $0)) }
     }
 
-    private var now = 0.0
+    private(set) var now = 0.0
     private var queue: [String] = []
     private var index = 0
     private var playing = false
@@ -3308,6 +3510,33 @@ final class ScriptedAppleMusicPlayer: AppleMusicPlayerControlling {
         positionAnchor = now
         playing.toggle()
         onPlayerChange?()
+    }
+
+    func advanceOnFailure(carryingPosition: Bool = false) {
+        guard playing, index + 1 < queue.count else { return }
+        index += 1
+        positionBase = carryingPosition ? position() : 0
+        positionAnchor = now
+        onPlayerChange?()
+    }
+
+    var delaysReturn = false
+    private var returningTo: Int?
+
+    func pauseAndReturn(to entry: AppleMusicPlayerState.Entry) -> Bool {
+        guard queue.indices.contains(entry.index), queue[entry.index] == entry.id else { return false }
+        returningTo = entry.index
+        commands.append("pause and return")
+        if !delaysReturn { finishReturn() }
+        return true
+    }
+
+    func finishReturn() {
+        guard let returningTo else { return }
+        index = returningTo
+        self.returningTo = nil
+        playing = false
+        positionBase = 0
     }
 
     func resume() async throws {
@@ -3428,11 +3657,13 @@ final class ScriptedAppleMusicPlayer: AppleMusicPlayerControlling {
             current: track(queue[index]),
             positionMilliseconds: Int(position() * 1000),
             shuffle: shuffle,
-            repeatMode: repeatMode
+            repeatMode: repeatMode,
+            entry: .init(id: queue[index], index: index)
         )
     }
 
-    func readUpcoming() -> [MusicTrack] {
+    func readUpcoming(after entry: AppleMusicPlayerState.Entry?) -> [MusicTrack] {
+        let index = entry?.index ?? index
         guard queue.indices.contains(index) else { return [] }
         return queue[(index + 1)...].map(track)
     }
