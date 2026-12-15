@@ -233,6 +233,13 @@ final class ScreenshotAppleMusicPlayer: AppleMusicPlayerControlling {
         scheduleSongEnd()
     }
 
+    func pauseAndReturn(to entry: AppleMusicPlayerState.Entry) -> Bool {
+        guard queue.indices.contains(entry.index), queue[entry.index] == entry.id else { return false }
+        index = entry.index
+        restart(playing: false)
+        return true
+    }
+
     func resume() async throws {
         guard !playing else { return }
         positionAnchor = now()
@@ -284,12 +291,14 @@ final class ScreenshotAppleMusicPlayer: AppleMusicPlayerControlling {
             current: Self.track(queue[index]),
             positionMilliseconds: Int(position() * 1000),
             shuffle: shuffle,
-            repeatMode: repeatMode
+            repeatMode: repeatMode,
+            entry: .init(id: queue[index], index: index)
         )
     }
 
-    func readUpcoming() -> [MusicTrack] {
+    func readUpcoming(after entry: AppleMusicPlayerState.Entry?) -> [MusicTrack] {
         advancePastEndedSongs()
+        let index = entry?.index ?? index
         guard queue.indices.contains(index) else { return [] }
         return queue[(index + 1)...].map(Self.track)
     }

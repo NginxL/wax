@@ -98,6 +98,7 @@ struct SpotiglassSettingsView: View {
     /// AppKit autosaves the split view's collapsed flag per window identifier,
     /// so without an explicit binding a single "Hide Sidebar" click keeps the
     /// navigation list hidden on every later launch.
+    // periphery:ignore - Xcode 27's index misses the $columnVisibility binding in NavigationSplitView below.
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var isRecordingHotkey = false
 

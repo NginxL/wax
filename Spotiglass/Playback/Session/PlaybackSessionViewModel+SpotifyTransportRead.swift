@@ -186,6 +186,24 @@ extension PlaybackSessionViewModel {
     /// SDK state remains authoritative for the Spotiglass device.
     private func applyRemotePlaybackSnapshot(_ snapshot: MusicPlaybackSnapshot) {
         guard let localDeviceID = deviceID else { return }
+        if snapshot.failedToPlay, service == .appleMusic {
+            // The player has already abandoned this play. A settle window mustn't
+            // hide the pause or make the next press send another pause.
+            clearPendingPlay()
+            localMutationSettleTicksRemaining = 0
+            localCommandExpectsPlaying = nil
+            setConnectionState(.paused(snapshot.playbackNowPlaying))
+            if refusedPlayPause == nil || refusedPlayPauseClearTask != nil {
+                clearRefusedPlayPause()
+                refusedPlayPause = reportPlaybackError(
+                    nil, while: "playing consecutive songs that ended early",
+                    ErrorMessage(
+                        title: SpotiglassL10n.string("playback.refused.play"),
+                        message: SpotiglassL10n.string("error.playback.appleMusic.notPlayable"),
+                        action: nil))
+            }
+            return
+        }
         let snapshotDeviceID: String
         if provider.capabilities.contains(.pushesPlayerState) {
             guard let activeDevice = snapshot.activeDevice,
@@ -233,6 +251,9 @@ extension PlaybackSessionViewModel {
         }
         let effectiveNowPlaying = applyPendingSeekSuppression(to: remoteNowPlaying)
         if snapshot.isPlaying {
+            if service == .appleMusic, refusedPlayPause != nil, refusedPlayPauseClearTask == nil {
+                clearRefusedPlayPause()
+            }
             setConnectionState(.playing(effectiveNowPlaying ?? fallbackNowPlaying()))
         } else {
             setConnectionState(.paused(effectiveNowPlaying))
