@@ -1502,7 +1502,9 @@ final class InteractionLatencyProbe {
                 milliseconds: frameTimes,
                 timedOut: frameProblems.count,
                 problems: frameProblems,
-                budgetMilliseconds: frameMilliseconds
+                budgetMilliseconds: frameMilliseconds,
+                // Its animation never ran either: the same setup failure, not an empty slow line.
+                setupProblem: setupProblem
             ),
         ]
     }

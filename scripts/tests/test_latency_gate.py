@@ -132,6 +132,22 @@ class KeyWindowTests(unittest.TestCase):
             self.assertNotIn("never showed", "\n".join(lines))
             self.assertIn("another app on the same desktop took the keyboard", "\n".join(lines))
 
+    def test_a_step_with_a_follow_up_fails_as_setup_on_both_lines(self):
+        # lyrics.toggle's frames line is null in the real ci list: an empty one there used to raise.
+        with open(os.path.join(os.path.dirname(__file__), "..", "latency-baseline.json")) as file:
+            real = json.load(file)
+        toggle = dict(m("lyrics.toggle", []), setupProblem=self.LOST)
+        frames = dict(m("lyrics.toggle.frames", []), budgetMilliseconds=16.7, setupProblem=self.LOST)
+        for mode in ("mac", "ci"):
+            lines, failed, fixed = latency_gate.judge(report(toggle, frames), real, mode)
+            self.assertEqual(
+                failed,
+                [f"lyrics.toggle (setup failed: {self.LOST})", f"lyrics.toggle.frames (setup failed: {self.LOST})"],
+                mode,
+            )
+            self.assertEqual(fixed, [], mode)
+            self.assertNotIn("SLOW", "\n".join(lines))
+
     def test_redone_tries_are_judged_on_the_tries_that_had_the_keyboard(self):
         toggle = dict(CI_TOGGLE, triesRedone=3)
         lines, failed, _ = latency_gate.judge(report(toggle), BASELINE, "ci")
