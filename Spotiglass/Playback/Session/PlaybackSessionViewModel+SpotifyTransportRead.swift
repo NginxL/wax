@@ -53,7 +53,7 @@ extension PlaybackSessionViewModel {
         }
 
         repeat {
-            guard ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
+            guard canUsePlayer, ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return }
             transportSyncQueued = false
             transportSyncInFlight = true
             transportSyncGeneration = generation
@@ -422,7 +422,7 @@ extension PlaybackSessionViewModel {
         let generation = generation ?? playbackHostGeneration
         guard ownsPlaybackHostGeneration(generation), !Task.isCancelled else { return true }
         // Services without device transfer have no device list to show.
-        guard let deviceTransfer = provider.deviceTransfer else { return true }
+        guard canUsePlayer, let deviceTransfer = provider.deviceTransfer else { return true }
         if !force,
             let lastConnectDevicesRefreshAt,
             clock.now < lastConnectDevicesRefreshAt.advanced(by: connectDevicesFreshnessWindow)

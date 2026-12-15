@@ -454,6 +454,14 @@ final class PlaybackSessionViewModel: ObservableObject {
     /// (the Apple Music host has no web view to bring AppKit up early); the app's
     /// didBecomeActive notification sets this once it does.
     var isAppActive = NSApp?.isActive ?? false
+
+    /// Spotify's host exists even when it isn't set up (#1189). The app's
+    /// service and session observers supply both values, including at launch.
+    /// The service on screen is independent: a signed-in player stays live.
+    var isServiceAdded = true
+    var hasServiceSession = true
+    var canUsePlayer: Bool { isServiceAdded && hasServiceSession }
+
     /// Whether something follows another device even while the app is in the background, so
     /// its state keeps being read then (Autoplay, #980). Call ``backgroundReadsMayHaveChanged()``
     /// when the answer changes.
@@ -904,13 +912,7 @@ final class PlaybackSessionViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in
-                self.isAppActive = true
-                await self.syncTransportFromSpotify()
-                await self.refreshConnectDevices()
-                self.refreshMacAudioOutputDevices()
-                self.restartTransportPollingIfNeeded()
-            }
+            Task { @MainActor in await self.appBecameActive() }
         }
         resignedActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
@@ -924,6 +926,15 @@ final class PlaybackSessionViewModel: ObservableObject {
             }
         }
         installAudioHardwareDevicesListener()
+        refreshMacAudioOutputDevices()
+        restartTransportPollingIfNeeded()
+    }
+
+    func appBecameActive() async {
+        isAppActive = true
+        guard canUsePlayer else { return }
+        await syncTransportFromSpotify()
+        await refreshConnectDevices()
         refreshMacAudioOutputDevices()
         restartTransportPollingIfNeeded()
     }
