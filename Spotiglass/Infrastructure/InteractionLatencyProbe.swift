@@ -1422,7 +1422,7 @@ final class InteractionLatencyProbe {
         var redone = 0
         var setupProblem: String?
         // A try the app had no key window for proves nothing about the app: the input went to
-        // another app's window. It is done again, up to as many times as there are tries (#1195).
+        // another app's window. It is done again, up to as many times as there are tries (at least three) (#1195).
         while times.count + problems.count < wanted {
             guard redone < max(wanted, 3) else {
                 setupProblem =

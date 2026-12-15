@@ -127,11 +127,19 @@ enum InteractionLatency {
             setupFailure == nil && !measurements.isEmpty && measurements.allSatisfy(\.isWithinBudget)
         }
 
+        /// Nothing was slow: only checks the app had no key window for failed (#1195).
+        private var onlySetupProblems: Bool {
+            setupFailure == nil && measurements.contains { $0.setupProblem != nil }
+                && measurements.allSatisfy { $0.setupProblem != nil || $0.isWithinBudget }
+        }
+
         /// One line per interaction, for the CI log and `scripts/latency-test.sh`.
         func summaryLines() -> [String] {
             var lines = [
                 "Wax \(appVersion) (\(configuration)), one frame = \(Self.format(frameMilliseconds)) ms included: "
-                    + (passes ? "every interaction within budget" : "over budget")
+                    + (passes
+                        ? "every interaction within budget"
+                        : onlySetupProblems ? "a check couldn't run: the app had no key window" : "over budget")
             ]
             if let setupFailure { lines.append("setup failed: \(setupFailure)") }
             for m in measurements {
@@ -142,7 +150,9 @@ enum InteractionLatency {
                     ? "  (\(m.timedOut) never showed: \(Set(m.problems).sorted().joined(separator: "; ")))" : ""
                 let setup = m.setupProblem.map { "  (setup failed: \($0))" } ?? ""
                 let redone =
-                    m.triesRedone > 0 ? "  (\(m.triesRedone) tries redone: the app had lost its key window)" : ""
+                    m.triesRedone > 0
+                    ? "  (\(m.triesRedone) \(m.triesRedone == 1 ? "try" : "tries") redone: the app had lost its key window)"
+                    : ""
                 lines.append(
                     "\(verdict) \(m.id.padding(toLength: 24, withPad: " ", startingAt: 0)) "
                         + "median \(m.median.map(Self.format) ?? "-") ms, checked \(m.gated.map { $0.isFinite ? Self.format($0) : "never" } ?? "-") ms"

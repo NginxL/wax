@@ -184,6 +184,7 @@ final class InteractionLatencyTests: XCTestCase {
             setupFailure: nil
         )
         XCTAssertFalse(report.passes)
+        XCTAssertTrue(report.summaryLines()[0].hasSuffix("a check couldn't run: the app had no key window"))
         let line = report.summaryLines()[1]
         XCTAssertTrue(line.hasPrefix("SETUP player.scrub"), line)
         XCTAssertTrue(line.contains("setup failed: \(lost)"), line)

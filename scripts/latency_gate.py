@@ -102,7 +102,8 @@ def judge(report, baseline, mode):
         problems = sorted(set(m.get("problems", [])))
         never = f"  ({m['timedOut']} never showed: {'; '.join(problems)})" if m["timedOut"] else ""
         if m.get("triesRedone"):
-            never += f"  ({m['triesRedone']} tries redone: the app had lost its key window)"
+            n = m["triesRedone"]
+            never += f"  ({n} {'try' if n == 1 else 'tries'} redone: the app had lost its key window)"
         lines.append(
             f"{verdict:<5} {m['id']:<22} median {fmt(mid)} ms  checked {fmt(chk)} ms  {m['title']}"
             + (f"  [{note}]" if note else "")

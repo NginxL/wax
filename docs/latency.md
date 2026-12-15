@@ -82,7 +82,7 @@ quiet Mac: with builds or tests running next to it, times rise.
 Another app on the same desktop (a test run's window) can take the keyboard in the middle of a run.
 Before each try the app takes its window back; a try it had no key window for, before or when it
 timed out, is done again, since its input went to the other app. When that happens as often as
-there are tries, the check fails as `SETUP` ("the app had no key window"), never as `SLOW` (#1195).
+there are tries (at least three times), the check fails as `SETUP` ("the app had no key window"), never as `SLOW` (#1195).
 
 Interactions that are over 50 ms on a Mac today (a `.frames` one: over one display refresh) are listed under `known` in
 [`scripts/latency-baseline.json`](../scripts/latency-baseline.json), with the issue that fixes
