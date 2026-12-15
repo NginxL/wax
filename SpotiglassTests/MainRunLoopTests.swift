@@ -103,4 +103,51 @@ final class MainRunLoopTests: XCTestCase {
         XCTAssertTrue(run(until: { innerAt != nil }), "the second held work never ran")
         XCTAssertEqual(innerAt.map { $0 - (outerAt ?? 0) }, 1, "it should run right after the next commit")
     }
+
+    /// The alert of Settings' log copy, as it ran before #1190 and as it runs now. Run from a
+    /// main-actor job, an alert holds the main queue for as long as its modal loop turns: neither
+    /// a main-queue block nor a main-actor task gets in, which is how the player bar stood still
+    /// behind it. Run through `outsideTheMainQueue`, the same loop serves both.
+    func testAModalLoopOutsideTheMainQueueLetsMainActorWorkThrough() {
+        let port = Port()
+        RunLoop.main.add(port, forMode: .modalPanel)
+        defer { port.invalidate() }
+
+        let held = Arrivals()
+        let fromAMainActorJob = expectation(description: "The alert run from a main-actor job closed")
+        Task { @MainActor in
+            held.all = Self.modalLoop() + ["closed"]
+            fromAMainActorJob.fulfill()
+        }
+        wait(for: [fromAMainActorJob], timeout: 10)
+        XCTAssertEqual(held.all, ["closed"], "Something got through a modal loop run from a main-actor job")
+
+        let served = Arrivals()
+        let fromTheRunLoop = expectation(description: "The alert run from the run loop closed")
+        Task { @MainActor in
+            MainRunLoop.outsideTheMainQueue {
+                served.all = Self.modalLoop() + ["closed"]
+                fromTheRunLoop.fulfill()
+            }
+        }
+        wait(for: [fromTheRunLoop], timeout: 10)
+        XCTAssertEqual(served.all.sorted(), ["closed", "main actor", "main queue"])
+    }
+
+    /// Stands in for `NSAlert.runModal`: sends work to the main queue and the main actor, turns
+    /// the modal run loop and says what got through while it was "open".
+    private static func modalLoop() -> [String] {
+        let arrivals = Arrivals()
+        DispatchQueue.main.async { arrivals.all.append("main queue") }
+        Task { @MainActor in arrivals.all.append("main actor") }
+        let modal = CFRunLoopMode(RunLoop.Mode.modalPanel.rawValue as CFString)
+        for _ in 0..<20 where arrivals.all.count < 2 { CFRunLoopRunInMode(modal, 0, false) }
+        return arrivals.all
+    }
+}
+
+/// What got through while a test's modal loop was open.
+@MainActor
+private final class Arrivals {
+    var all: [String] = []
 }

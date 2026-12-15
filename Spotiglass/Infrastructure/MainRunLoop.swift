@@ -38,4 +38,18 @@ enum MainRunLoop {
         // wake the run loop for that. One more pass is cheap; the run loop sleeps right after it.
         if wakingTheRunLoop { CFRunLoopWakeUp(main) }
     }
+
+    /// Runs `work` on the main thread from the run loop itself, not from a block on the main
+    /// queue. For anything that runs a modal loop (`NSAlert.runModal`): the main queue doesn't
+    /// start a second block while one is still running, so a modal run from a main-queue block or
+    /// a main-actor job (`MainActor.run`, a `Task`) holds everything Wax sends to the main queue
+    /// and the main actor until the alert closes, and the player bar stands still behind it
+    /// (#1190). Run from here, the alert's own loop goes on serving the queue.
+    static func outsideTheMainQueue(_ work: @escaping @MainActor @Sendable () -> Void) {
+        let main = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) {
+            MainActor.assumeIsolated { work() }
+        }
+        CFRunLoopWakeUp(main)
+    }
 }
