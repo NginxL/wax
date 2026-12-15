@@ -288,12 +288,14 @@ final class InteractionLog {
             if parts.count >= 2 || role == NSAccessibility.Role.row.rawValue { break }
             element = object.accessibilityParent?() ?? nil
         }
-        if !parts.contains(where: { !$0.hasSuffix("“”") }), let table = row.table, row.index >= 0,
+        if parts.first?.hasSuffix("“”") ?? true, let table = row.table, row.index >= 0,
             row.index < table.numberOfRows, table.numberOfColumns > 0,
             let cell = table.view(atColumn: 0, row: row.index, makeIfNecessary: false),
             let text = Self.firstText(in: cell, depth: 0)
         {
-            return "cell “\(text)”"
+            // A nameless control in the row keeps its kind: "button “” in cell “Song”".
+            let kind = parts.first.map { String($0.dropLast(" “”".count)) } ?? ""
+            return Self.kindsARowStandsFor.contains(kind) ? "cell “\(text)”" : "\(kind) “” in cell “\(text)”"
         }
         return parts.isEmpty ? nil : parts.joined(separator: " in ")
     }
@@ -317,6 +319,9 @@ final class InteractionLog {
         let words = element.perform(value)?.takeUnretainedValue() as? String
         return words?.isEmpty == false ? words : nil
     }
+
+    /// What the hit test answers with for the empty part of a row: the row's own containers.
+    private static let kindsARowStandsFor: Set<String> = ["", "cell", "row", "group", "scrollarea", "unknown"]
 
     /// Lists are left alone: asking one for its children builds an element for every row.
     private static let rolesNotSearched: Set<NSAccessibility.Role> = [.table, .outline, .list, .browser]

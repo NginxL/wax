@@ -429,10 +429,13 @@ final class FullLogTests: XCTestCase {
             settings: SpotifyAuthSettings(defaults: makeEphemeralDefaults()),
             refreshTokenStore: MemoryOnlyRefreshTokenStore()
         )
+        // Not started under the test host: it only gives the Account pane its Updates group.
+        let sparkle = SparkleUpdaterController()
         let controller = SettingsWindowController(frameAutosaveName: nil, present: { $0.orderBack(nil) })
         controller.show {
             SpotiglassSettingsView(
-                keymapStore: manager.keymapStore, settingsStore: store, equalizerEngine: AudioEqualizerEngine()
+                keymapStore: manager.keymapStore, settingsStore: store, equalizerEngine: AudioEqualizerEngine(),
+                updater: sparkle.updater
             )
             .environmentObject(auth)
         }
@@ -496,7 +499,29 @@ final class FullLogTests: XCTestCase {
             },
             until: { $0.contains("button") })
         XCTAssertTrue(onTheButton.contains(" on button “\(lowest)”"), onTheButton)
-        for line in [besideTheText, onTheText, onTheButton] {
+        // Click #15 of that log: Check for Updates, in the Account pane behind the profile chip.
+        let chip = try XCTUnwrap(
+            Self.frames(in: window, role: kAXUnknownRole).first, "The profile chip isn't in the accessibility tree")
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let press = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: window.convertPoint(fromScreen: NSPoint(x: chip.midX, y: chip.midY)),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            window.sendEvent(press)
+        }
+        let check = SpotiglassL10n.string("app.menu.checkForUpdates")
+        let onCheckForUpdates = await click(
+            at: {
+                _ = Self.readAccessibilityTree(of: window)
+                return Self.frames(in: window, role: kAXButtonRole, description: check).first.map {
+                    NSPoint(x: $0.midX, y: $0.midY)
+                }
+            },
+            until: { $0.contains("button") })
+        XCTAssertTrue(onCheckForUpdates.contains(" on button “\(check)”"), onCheckForUpdates)
+
+        for line in [besideTheText, onTheText, onTheButton, onCheckForUpdates] {
             XCTAssertFalse(line.contains(" on  “”"), line)
             XCTAssertFalse(line.contains("scrollarea “”"), line)
         }
